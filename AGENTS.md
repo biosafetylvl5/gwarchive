@@ -178,6 +178,67 @@ is `unknown`, refused like `diverged`, because fetching would write into a
 repository about to be offloaded. The push sends pre-flight's shas, not ref
 names.
 
+## Agents
+
+`g agent` reads configuration and executes what it names. Two files: yours at
+`$XDG_CONFIG_HOME/gwarchive/agents.toml`, and a folder's `.access.toml`.
+
+**The folder half lives where a launched agent can write.** That is the whole
+threat model. If a folder could name the command, any agent with write access
+to its own project could have arbitrary argv executed as you, outside whatever
+confined it, on the next launch. So keys split by capability, and
+`agentconf.py` is where that is enforced:
+
+| Kind | Read from | Keys |
+| ---- | --------- | ---- |
+| executable | `agents.toml` only | `command`, `env`, `share_args`, `share_rw_args`, `exec` |
+| declarative | either | `profile`, `share`, `share_rw` |
+| opt-in | either, if the profile allows | `args` |
+
+`read_access` REFUSES a folder file that oversteps rather than dropping the
+key, so its author is not left believing it took effect. A file with none of
+our declarative keys is `foreign` and treated as absent: the name is ordinary
+and unreserved, so another tool's file must not break the command.
+
+**`.access.toml` is deliberately outside the `.gwarchive-*` namespace.**
+Members of that namespace are stripped by three independent mechanisms —
+`RCLONE_EXCLUDES`, the tar member filter, and the staging walk — and this file
+is meant to travel with its folder. `tests/test_agent_roundtrip.py` has one
+test per mechanism. Renaming it into that namespace would silently stop it
+syncing, and only on someone else's machine.
+
+Because it travels, it may have been written elsewhere, so **approvals are not
+optional**. States are `absent` / `unapproved` / `stale` / `revoked` / `ok`.
+`revoked` is the one that is easy to miss: a config that was approved and has
+since been deleted or made unreadable is a CHANGE, not a blank slate —
+without it, deleting the file was the one edit needing no approval. The store
+lives outside the archive, or it would be writable by what it constrains and
+would sync.
+
+Three rules the command keeps, each of which has already been broken once:
+
+- **`--json` resolves without launching.** An agent would write over the JSON
+  the moment it started. For the same reason the stale diff is suppressed
+  there, and `--approve` refuses `--json` and `--quiet` outright rather than
+  approving something nobody saw.
+- **Every refusal happens before the exec**, cheapest first, because
+  `run_agent` replaces the process and nothing after it runs.
+- **Resolve the binary to an ABSOLUTE path before handing it over.**
+  `run_agent` chdirs into the folder, so a bare name — or a relative result
+  from `shutil.which`, which returns the PATH entry that matched — re-resolves
+  inside a directory the agent can write.
+
+`gwarchive` is deliberately absent from `allowedPackages`: it resolves
+`GWARCHIVE_BASE` first, so every scanning command dies inside the sandbox.
+`/tmp` is not an `rwDir` either — seatbelt matches resolved paths and `/tmp`
+is a symlink, so declaring it grants nothing.
+
+**`conftest.never_really_exec` is load-bearing.** Without it a command test
+that reaches a launch calls the real `os.execvpe`, which REPLACES the pytest
+process; `echo` exits 0, so the run looks like a pass with a few dots and no
+summary. The suite went green with the approval gate broken that way. Tests
+that mean to observe a launch patch `external.run_agent`, which shadows it.
+
 ## Testing
 
 - The autouse `isolate` fixture points `$GWARCHIVE_BASE` at a tmpdir and clears

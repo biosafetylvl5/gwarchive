@@ -142,6 +142,78 @@ gwarchive push P --no-git    # the rclone copy alone
 - Over ssh the timeout detects a dead peer, not a live server that stops
   reading, so a hung receive-pack can still stall a push.
 
+### Agents
+
+`gwarchive agent` starts a configured program in a folder. It knows nothing
+about any particular agent: a profile is an argv template, so the same keys
+drive a sandbox wrapper, a container, or something not written yet.
+
+Profiles live in `~/.config/gwarchive/agents.toml`:
+
+```toml
+default = "sandboxed"
+
+[profile.sandboxed]
+command       = ["omp-sandboxed"]
+share_args    = ["--with", "{path}"]      # repeated once per shared folder
+share_rw_args = ["--with-rw", "{path}"]
+env           = { GWARCHIVE_PROJECT = "{id}" }
+
+[profile.container]
+command    = ["docker", "run", "--rm", "-v", "{folder}:/work", "-w", "/work", "img"]
+share_args = ["-v", "{path}:/share:ro"]
+```
+
+Placeholders: `{folder}` `{name}` `{id}` `{category}` `{base}`, plus `{path}`
+inside the share templates. They expand into argv elements, never a string
+anybody re-parses, so a folder name with a space or a `;` is just a name.
+
+```bash
+gwarchive agent P0104                  # launch, scoped to that folder
+gwarchive agent P0104 --with P0097     # also show it another folder, read-only
+gwarchive agent P0104 --with-rw P0033  # ...writable
+gwarchive agent P0104 -- --model opus  # everything after -- goes to the agent
+gwarchive agent --show                 # the resolved plan, and the folder's config
+gwarchive agent P0104 --json           # resolve and print; deliberately does NOT launch
+```
+
+A folder may carry its own `.access.toml`:
+
+```toml
+profile = "sandboxed"
+share   = ["P0097", "M0011"]
+```
+
+**A folder cannot say what runs.** `command`, `env` and the share templates
+are read only from your own config. A folder may choose among profiles you
+already trust and name folders to share — nothing else. `args` reaches argv,
+so it needs `allow_folder_args = true` on the profile.
+
+That file travels with the folder on `push` and `pull`, which is why it is
+*not* in the `.gwarchive-*` namespace. It may therefore arrive from another
+machine, so it must be approved before it takes effect:
+
+```bash
+gwarchive agent P0104 --show      # read it
+gwarchive agent P0104 --approve   # record it
+```
+
+Any later change asks again, including deletion — a config that was approved
+and has since vanished is a change, not a blank slate. Approvals are recorded
+under `$XDG_STATE_HOME`, outside the archive, keyed by path and content: `mv`
+a folder and it asks once more.
+
+- **`gwarchive agent` is not a sandbox.** It starts what the profile names. If
+  that command confines the agent, the agent is confined; if not, not.
+- The unit is a *folder*: three levels down inside a project still means that
+  project.
+- `--json` and `--dry-run` resolve without launching. An agent would write
+  over the JSON the moment it started.
+- `--approve` refuses `--quiet` and `--json`, because approving means a human
+  read the thing.
+- Launching replaces this process, so every check happens first and nothing
+  runs afterwards.
+
 ## Exit codes
 
 | Code | Meaning                                                                      |
