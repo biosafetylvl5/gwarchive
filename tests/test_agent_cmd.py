@@ -6,6 +6,10 @@ makes a real exec an error, and the launching tests patch `external.run_agent`
 to observe what would have started.
 """
 
+# Deliberate misspellings of real flags live in this file; scoped so the
+# shared dictionary keeps flagging them everywhere else.
+# cspell:ignore dryrun approv
+
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -495,3 +499,32 @@ def test_a_subdirectory_still_means_its_folder(
     monkeypatch.chdir(deep)
     run("agent", "--path", archive)
     assert launches[0]["cwd"] == folder
+
+
+@pytest.mark.parametrize("typo", ["--dryrun", "--dry-rnu", "--approv", "--sho"])
+def test_a_mistyped_safety_flag_refuses_rather_than_launching(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]], typo: str
+) -> None:
+    """A typo of the flags that STOP a launch must never be the thing that causes one.
+
+    `ignore_unknown_options` turned every unknown option into an agent
+    argument, so `--dryrun` launched and passed `--dryrun` through. The `--`
+    pass-through needs `allow_extra_args` only.
+    """
+    result = run("agent", "P0001", typo, "--path", archive)
+    assert result.exit_code != 0
+    assert launches == [], f"{typo} launched the agent"
+
+
+def test_the_offloaded_hint_names_a_command_that_clears_the_status(
+    archive: Path, folder: Path, user_config: Path
+) -> None:
+    """`pull` deliberately leaves offloaded_at in place, so hinting it is a dead end.
+
+    offload -> agent -> pull -> agent would have printed the same refusal twice.
+    """
+    (folder / ".gwarchive-offload.json").write_text('{"offloaded_at": "2026-01-01T00:00:00"}\n')
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 2
+    assert "restore" in result.output
+    assert "pull" not in result.output

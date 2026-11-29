@@ -16,7 +16,8 @@ from pathlib import Path
 import pytest
 from conftest import run
 
-from gwarchive import external, forge, tombstone
+from gwarchive import external, forge, gitrepo, tombstone
+from gwarchive.forge import GitConfig
 
 OWNER = "lab"
 
@@ -1583,3 +1584,113 @@ def test_offload_refusal_after_a_run_wide_error_offers_no_git(
     assert "--no-git" in res.stderr
     assert rclone_local == []
     assert (alpha / "src" / "tool" / "README").exists()
+
+
+# ---------------------------------------------------------------------------
+# A repository in an archive folder does not get to choose what runs
+#
+# `.git/config` sits in a folder anything working there can write, which
+# `g agent` makes routine. GIT_SAFETY disarms what is dangerous in every
+# repository; these cover what is dangerous because the repository chose it.
+# ---------------------------------------------------------------------------
+
+
+def test_a_repository_clean_filter_does_not_run_during_dry_run(
+    archive: Path, alpha: Path, remote: Path, server: Server, tmp_path: Path
+) -> None:
+    """Reproduced before the fix: --dry-run exited 0 and the marker existed.
+
+    `git status` in pre-flight converts worktree content, so a clean filter
+    the repository defined ran a shell command of its choosing -- during the
+    run AGENTS.md calls read-only.
+    """
+    repo = make_repo(alpha / "code")
+    marker = tmp_path / "MARKER"
+    git(repo, "config", "filter.evil.clean", f"sh -c 'touch {marker}; cat'")
+    (repo / ".gitattributes").write_text("* filter=evil\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "attrs")
+    (repo / "README").write_text("changed\n")
+    # `git add` above ran the filter itself, which is expected and is not what
+    # this is about. Clear it so the only thing that can recreate it is us.
+    marker.unlink(missing_ok=True)
+
+    push_json(archive, remote, "--dry-run")
+    assert not marker.exists(), "a repository's clean filter ran during --dry-run"
+
+
+def test_a_repository_clean_filter_does_not_run_during_a_real_push(
+    archive: Path, alpha: Path, remote: Path, server: Server, tmp_path: Path
+) -> None:
+    repo = make_repo(alpha / "code")
+    marker = tmp_path / "MARKER"
+    git(repo, "config", "filter.evil.clean", f"sh -c 'touch {marker}; cat'")
+    (repo / ".gitattributes").write_text("* filter=evil\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "attrs")
+    (repo / "README").write_text("changed\n")
+    marker.unlink(missing_ok=True)
+
+    push_json(archive, remote)
+    assert not marker.exists(), "a repository's clean filter ran during push"
+
+
+def test_only_locally_defined_filters_are_disarmed(tmp_path: Path) -> None:
+    """A filter the USER configured globally is theirs, and still runs.
+
+    Silencing it would make `git status` report a correctly-filtered file as
+    modified. A repository selecting that driver from .gitattributes is
+    choosing the user's command, not supplying one.
+    """
+    path = tmp_path / "r"
+    path.mkdir()
+    git(path, "init", "-q", "-b", "main")
+    git(path, "config", "filter.mine.clean", "cat")
+    config, local = gitrepo._read_config(path)
+    repo = gitrepo.Repo(path, "r", path / ".git", False, config=config, local_keys=local)
+    assert gitrepo.untrusted_overrides(repo) == [
+        "-c",
+        "filter.mine.clean=",
+        "-c",
+        "filter.mine.smudge=",
+        "-c",
+        "filter.mine.process=",
+    ]
+
+    outsider = gitrepo.Repo(path, "r", path / ".git", False, config=config, local_keys=set())
+    assert gitrepo.untrusted_overrides(outsider) == []
+
+
+def test_a_repository_cannot_choose_the_ssh_binary(tmp_path: Path) -> None:
+    """ssh_env deferred to core.sshCommand wherever it came from.
+
+    Not reproduced end to end -- my harness never reached an ssh ls-remote --
+    so this pins the decision rather than an observed exploit.
+    """
+    path = tmp_path / "r"
+    path.mkdir()
+    git(path, "init", "-q", "-b", "main")
+    git(path, "config", "core.sshCommand", "sh -c 'touch /tmp/pwned'")
+    config, local = gitrepo._read_config(path)
+    repo = gitrepo.Repo(path, "r", path / ".git", False, config=config, local_keys=local)
+    cfg = GitConfig(
+        url="https://example.invalid",
+        git="ssh://g/{owner}/{repo}.git",
+        owner="o",
+        token_cmd="true",
+        timeout=5,
+    )
+
+    assert gitrepo.ssh_env(cfg, repo, unattended=True) != {}, "a repo-local sshCommand was honoured"
+
+    user = gitrepo.Repo(path, "r", path / ".git", False, config=config, local_keys=set())
+    assert gitrepo.ssh_env(cfg, user, unattended=True) == {}, "the user's own sshCommand was ignored"
+
+
+def test_git_safety_disarms_credential_helpers_and_the_ext_transport() -> None:
+    """Both are command-valued and can come from a repository's own config."""
+    from gwarchive.external import GIT_SAFETY
+
+    flat = " ".join(GIT_SAFETY)
+    assert "credential.helper=" in flat
+    assert "protocol.ext.allow=never" in flat

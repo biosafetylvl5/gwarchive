@@ -178,6 +178,16 @@ GIT_SAFETY = [
     "core.fsmonitor=false",
     "-c",
     "core.hooksPath=/dev/null",
+    # An empty value RESETS the helper list, so a repository cannot name a
+    # program to run for credentials. We never want a helper here anyway: the
+    # Gitea token comes from the configured command, and a prompt is already
+    # off.
+    "-c",
+    "credential.helper=",
+    # `ext::` is a transport whose URL IS a command line. Nothing here uses
+    # it, and a URL can come from the repository's own remotes.
+    "-c",
+    "protocol.ext.allow=never",
 ]
 
 

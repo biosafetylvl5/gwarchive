@@ -13,6 +13,10 @@ session, and an unapproved config is a question for a human, so neither should
 wait behind resolving a profile.
 """
 
+# Deliberate misspellings of real flags live in this file; scoped so the
+# shared dictionary keeps flagging them everywhere else.
+# cspell:ignore dryrun approv
+
 import shlex
 import shutil
 from pathlib import Path
@@ -129,11 +133,14 @@ def _shared_paths(selectors: list[str] | None, base_path: Path) -> list[str]:
 
 
 @app.command(
-    # Everything after `--` belongs to the agent, not to us. Without these,
-    # Typer rejects an unknown option as a usage error, so the plan's
-    # `g agent P0104 -- --model opus` was exit 2 and only a FOLDER could add
-    # arguments -- the keyboard could not.
-    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+    # Everything after `--` belongs to the agent, not to us.
+    #
+    # `allow_extra_args` ALONE, deliberately. Adding `ignore_unknown_options`
+    # also makes every unknown option an agent argument, so `g agent P1
+    # --dryrun` silently LAUNCHED with `--dryrun` passed through instead of
+    # refusing a mistyped safety flag -- and the same for `--approv`. A typo
+    # of the flags that stop a launch must never be the thing that causes one.
+    context_settings={"allow_extra_args": True},
 )
 def agent(
     ctx: typer.Context,
@@ -169,7 +176,7 @@ def agent(
         raise die(
             f"{folder.name} is offloaded; its files are on the remote",
             code=2,
-            fix=f"{program()} pull {folder_prefix(folder.name) or folder.name}",
+            fix=f"{program()} restore {folder_prefix(folder.name) or folder.name}",
         )
 
     # One read of the folder config, carried from here on. Re-reading it per

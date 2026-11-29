@@ -31,7 +31,7 @@ import subprocess
 import tarfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from gwarchive import external
 from gwarchive.external import rclone_tail
@@ -82,13 +82,54 @@ def archive_object_name(folder_name: str, stamp: str, codec: str) -> str:
     return f"{folder_name}.{stamp}.{codec}"
 
 
+def _plain_object_name(object_name: str) -> str:
+    """A recorded object name, or die. It is a FILENAME and never a path.
+
+    `.gwarchive-offload.json` lives inside the folder, so anything able to
+    write to the folder can write what this returns -- which `g agent` makes
+    routine, since a launched agent has exactly that access. The name then
+    builds two paths, and both escape:
+
+    * ``Path(tmp) / name`` is just ``name`` when it is absolute, so pull's
+      staging write lands wherever the tombstone says. With the recorded
+      remote pointed inside the folder, the copy reads an attacker-supplied
+      payload and writes it over any file the user can write.
+    * the sibling join below walks out of the remote on ``..`` segments, and
+      prune hands the result to ``rclone deletefile``.
+
+    Everything the tool itself records comes from ``Path.name``, so refusing
+    anything else costs nothing. Refused rather than sanitised: a repaired
+    name would not match the object on the remote anyway, and a tombstone
+    this wrong is either corruption or an attack -- both worth stopping.
+    """
+    if (
+        not object_name
+        or object_name in (".", "..")
+        or "/" in object_name
+        or "\\" in object_name
+        or "\x00" in object_name
+        or PurePosixPath(object_name).is_absolute()
+    ):
+        raise die(
+            f"{TOMBSTONE_NAME} records an object name that is not a plain filename: {object_name!r}",
+            code=2,
+            fix="the tombstone has been tampered with or corrupted; check it before retrying",
+        )
+    return object_name
+
+
 def remote_archive_object(recorded_dir: str, object_name: str) -> str:
     """The object path *beside* a folder's remote directory, not inside it.
 
     See AGENTS.md, "Remote layout", for the layout this produces and why
     sibling placement is what keeps a later --no-compress push from dragging a
     stale tarball down into the live folder.
+
+    Every caller funnels through here -- pull, restore and prune with a name
+    out of the tombstone, push with one it just generated -- which is what
+    makes it the place to refuse a name that is really a path.
     """
+    object_name = _plain_object_name(object_name)
     base = recorded_dir.rstrip("/")
     head, sep, _ = base.rpartition("/")
     return f"{head}{sep}{object_name}" if sep else object_name

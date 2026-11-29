@@ -62,6 +62,11 @@ class Repo:
     git_dir: Path
     bare: bool
     config: dict[str, list[str]] = field(default_factory=dict)
+    # Keys the repository's own .git/config supplied, as opposed to the
+    # user's global or system config. A repository in an archive folder is
+    # writable by anything working in that folder, so what IT says is
+    # untrusted in a way the user's own settings are not.
+    local_keys: set[str] = field(default_factory=set)
     repo: str | None = None
     stored: bool = False
     skipped: str | None = None
@@ -204,7 +209,12 @@ def recorded_path(description: object) -> str | None:
 
 def ssh_env(cfg: GitConfig, repo: Repo, unattended: bool) -> dict[str, str]:
     """ssh options for network commands, unless the user brought their own ssh."""
-    if os.environ.get("GIT_SSH_COMMAND") or repo.first("core.sshcommand"):
+    # A repository-local core.sshCommand is the folder choosing what runs, so
+    # it does not count as "the user brought their own ssh". Their global one,
+    # and GIT_SSH_COMMAND in the environment, still do.
+    if os.environ.get("GIT_SSH_COMMAND") or (
+        repo.first("core.sshcommand") and "core.sshcommand" not in repo.local_keys
+    ):
         return {}
     opts = [
         f"ConnectTimeout={cfg.timeout}",
@@ -225,11 +235,43 @@ def stall_options(cfg: GitConfig, *, lfs: bool = False) -> list[str]:
     return opts
 
 
+def untrusted_overrides(repo: Repo) -> list[str]:
+    """`-c` options that disarm command-valued config the REPOSITORY set.
+
+    `GIT_SAFETY` disarms what is dangerous in every repository -- gc,
+    fsmonitor, hooks. This disarms what is dangerous because the repository
+    chose it, and a repository in an archive folder is writable by whatever
+    works there. `g agent` makes that routine.
+
+    Clean filters are the confirmed path: `git status` in pre-flight converts
+    worktree content, so `filter.<name>.clean` runs `sh -c ...` of the
+    repository's choosing -- during `--dry-run`, which AGENTS.md calls
+    read-only. Verified by reproducing it before this existed.
+
+    Only LOCALLY defined drivers are disarmed. A filter the user configured
+    globally is their own, and silencing it would make `git status` call a
+    correctly-filtered file modified; a repository selecting that filter from
+    its .gitattributes is choosing the user's command, not supplying one.
+    """
+    drivers = {
+        key.split(".")[1]
+        for key in repo.local_keys
+        if key.startswith("filter.") and key.rsplit(".", 1)[-1] in ("clean", "smudge", "process")
+    }
+    out: list[str] = []
+    for driver in sorted(drivers):
+        for kind in ("clean", "smudge", "process"):
+            out += ["-c", f"filter.{driver}.{kind}="]
+    return out
+
+
 def _git(
     repo: Repo, *args: str, env: dict[str, str] | None = None, input_text: str | None = None
 ) -> subprocess.CompletedProcess[str]:
     """A local command in the repository: no timeout, since it cannot stall on a network."""
-    return external.run_git(list(args), cwd=repo.path, env=env, input_text=input_text)
+    return external.run_git(
+        untrusted_overrides(repo) + list(args), cwd=repo.path, env=env, input_text=input_text
+    )
 
 
 # --- discovery -----------------------------------------------------------------
@@ -255,17 +297,28 @@ def _candidates(folder: Path) -> list[Path]:
     return found
 
 
-def _read_config(path: Path) -> dict[str, list[str]]:
-    proc = external.run_git(["config", "--list", "-z"], cwd=path)
+def _read_config(path: Path) -> tuple[dict[str, list[str]], set[str]]:
+    """The merged config, and which keys the repository itself set.
+
+    ``--show-scope`` emits ``scope\0key\nvalue\0``. The scope is what
+    separates "the user configured this" from "the folder did", and only the
+    second is untrusted -- a repository inside an archive folder is writable
+    by anything working in that folder.
+    """
+    proc = external.run_git(["config", "--list", "-z", "--show-scope"], cwd=path)
     config: dict[str, list[str]] = {}
+    local: set[str] = set()
     if proc.returncode != 0:
-        return config
-    for entry in proc.stdout.split("\0"):
+        return config, local
+    fields = proc.stdout.split("\0")
+    for scope, entry in zip(fields[::2], fields[1::2], strict=False):
         if not entry:
             continue
         key, _, value = entry.partition("\n")
         config.setdefault(key.lower(), []).append(value)
-    return config
+        if scope == "local":
+            local.add(key.lower())
+    return config, local
 
 
 def _within(path: Path, root: Path) -> bool:
@@ -299,7 +352,8 @@ def discover(folder: Path, cfg: GitConfig) -> list[Repo]:
             repos.append(Repo(path, rel, path, False, skipped="not a readable git repository"))
             continue
         common, git_dir, bare = Path(lines[0]).resolve(), Path(lines[1]).resolve(), lines[2] == "true"
-        repo = Repo(path, rel, common, bare, config=_read_config(path))
+        config, local_keys = _read_config(path)
+        repo = Repo(path, rel, common, bare, config=config, local_keys=local_keys)
         repos.append(repo)
         skip = git_bool(repo.first("gwarchive.git.skip"))
         # A submodule's git dir and common dir are one and the same, both under
@@ -451,7 +505,7 @@ def check_server(repo: Repo, fg: FolderGit, forge_: Forge) -> bool:
         if (
             repo.stored
             and other.is_dir()
-            and _read_config(other).get("gwarchive.git.repo", [""])[-1].endswith(f"/{repo.repo}")
+            and _read_config(other)[0].get("gwarchive.git.repo", [""])[-1].endswith(f"/{repo.repo}")
         ):
             repo.error = (
                 f"{repo.rel} has the stored name of {recorded}, which still exists: this looks like a copy"
