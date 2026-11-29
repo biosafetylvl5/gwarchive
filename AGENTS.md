@@ -215,6 +215,14 @@ without it, deleting the file was the one edit needing no approval. The store
 lives outside the archive, or it would be writable by what it constrains and
 would sync.
 
+**`.access.toml` is opened once, and everything is asked of that descriptor**
+(`_read_access_file`): `O_NOFOLLOW` refuses a symlink in the open itself,
+`fstat` supplies the type and the mode, and the text is read from the same
+descriptor. Do not put a `Path.is_file()` or `is_symlink()` back in front of
+it — a check of the NAME describes whatever the name pointed at then, in a
+directory the agent can write. `O_NONBLOCK` is there for a FIFO of that name,
+which would otherwise hang every launch in the folder.
+
 Three rules the command keeps, each of which has already been broken once:
 
 - **`--json` resolves without launching.** An agent would write over the JSON

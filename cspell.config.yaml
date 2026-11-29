@@ -119,6 +119,7 @@ words:
   - bulbasaur
   - capsys
   - catthehacker
+  - closefd
   - cntrl
   - colonless
   - compileall
@@ -134,8 +135,11 @@ words:
   - dests
   - difflib
   - eevee
+  - ELOOP
+  - EMLINK
   - emptydir
   - ENOSPC
+  - ERRNOS
   - esac
   - evals
   - fchmod
@@ -144,15 +148,19 @@ words:
   - fnmatch
   - followlinks
   - fsmonitor
+  - fstat
+  - geteuid
   - greppable
   - gwarchive
   - hardlinks
   - inspectable
   - iterdir
+  - ITIMER
   - killpg
   - lockfiles
   - manylinux
   - metavar
+  - mkfifo
   - mksub
   - mktemp
   - monkeypatch
@@ -164,6 +172,7 @@ words:
   - nixfmt
   - nixos
   - nixpkgs
+  - NONBLOCK
   - oldify
   - pasteable
   - pipefail
@@ -178,12 +187,15 @@ words:
   - pypa
   - pypi
   - pyproject
+  - RDONLY
   - Renderable
   - reqs
   - rmtree
   - scriptability
   - sdist
+  - setitimer
   - shutil
+  - SIGALRM
   - snorlax
   - stdlib
   - strerror

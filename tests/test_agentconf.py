@@ -5,6 +5,10 @@ folder an agent can write to and travels between machines, so the cases that
 matter most are the ones where a folder asks for more than it may have.
 """
 
+import os
+import signal
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -174,6 +178,205 @@ def test_access_group_or_other_writable_is_unsafe(tmp_path: Path) -> None:
     path = write(tmp_path / ACCESS_NAME, 'profile = "sandboxed"\n')
     path.chmod(0o666)
     assert agentconf.read_access(tmp_path)[:2] == ("unsafe", None)
+
+
+# ---------------------------------------------------------------------------
+# Folder config: one descriptor
+#
+# The file is opened once, and the mode check, the type check and the read are
+# all asked of that descriptor. These tests are the race made deterministic:
+# `after_open` swaps the file the instant it has been opened, which is the
+# window a process with write access to the folder gets. Anything still asking
+# the NAME rather than the descriptor sees the replacement and fails here.
+# ---------------------------------------------------------------------------
+
+
+def after_open(monkeypatch: pytest.MonkeyPatch, path: Path, action: Callable[[], None]) -> list[int]:
+    """Run `action` once, the moment `path` has been opened. Returns the descriptors it saw."""
+    real_open = os.open
+    seen: list[int] = []
+
+    def racing(target: str | Path, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
+        fd = real_open(target, flags, mode, dir_fd=dir_fd)
+        if Path(target) == path:
+            seen.append(fd)
+            if len(seen) == 1:
+                action()
+        return fd
+
+    monkeypatch.setattr(os, "open", racing)
+    return seen
+
+
+@contextmanager
+def must_not_block(seconds: float = 5.0) -> Iterator[None]:
+    """Fail instead of hanging the suite. A blocked open is otherwise a CI timeout with no name on it."""
+
+    def expired(*_: object) -> None:
+        raise AssertionError("the read blocked")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def test_a_symlink_is_refused_by_the_open_not_by_a_check_before_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check used to run first, so a link that arrived after it was followed.
+
+    `is_symlink` answering False is that moment: the name was a regular file
+    when it was looked at and is a link by the time it is opened. Only a
+    refusal made BY the open survives it.
+    """
+    target = write(tmp_path / "elsewhere.toml", 'profile = "sandboxed"\n')
+    (tmp_path / "folder").mkdir()
+    (tmp_path / "folder" / ACCESS_NAME).symlink_to(target)
+    monkeypatch.setattr(Path, "is_symlink", lambda self: False)
+    assert agentconf.read_access(tmp_path / "folder") == ("unsafe", None, None)
+
+
+@pytest.mark.parametrize("target", ["nowhere.toml", "."])
+def test_a_symlink_is_unsafe_whatever_it_points_at(tmp_path: Path, target: str) -> None:
+    """Dangling, or at a directory: still a link, and telling them apart needs a second look."""
+    (tmp_path / ACCESS_NAME).symlink_to(target)
+    assert agentconf.read_access(tmp_path) == ("unsafe", None, None)
+
+
+def test_without_o_nofollow_a_symlink_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows has no such flag, and zero ORs to nothing: the link would be followed in silence."""
+    target = write(tmp_path / "elsewhere.toml", 'profile = "sandboxed"\n')
+    (tmp_path / "folder").mkdir()
+    (tmp_path / "folder" / ACCESS_NAME).symlink_to(target)
+    monkeypatch.setattr(agentconf, "_NOFOLLOW", 0)
+    assert agentconf.read_access(tmp_path / "folder") == ("unsafe", None, None)
+
+
+def test_the_mode_checked_is_the_mode_of_the_file_that_was_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writable file swapped for a private one after the open is still the writable file."""
+    path = write(tmp_path / ACCESS_NAME, 'profile = "sandboxed"\n')
+    path.chmod(0o666)
+    private = write(tmp_path / "private.toml", 'profile = "sandboxed"\n')
+    private.chmod(0o600)
+    after_open(monkeypatch, path, lambda: os.replace(private, path))
+
+    assert agentconf.read_access(tmp_path) == ("unsafe", None, None)
+    # The swap did happen: asked by name, the file is now the private one.
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_the_text_returned_is_the_text_of_the_file_that_was_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Checked and read are one file, so what gets approved is what was vetted."""
+    path = write(tmp_path / ACCESS_NAME, 'profile = "vetted"\n')
+    path.chmod(0o600)
+    swapped = write(tmp_path / "swapped.toml", 'profile = "swapped"\nshare = ["P0001"]\n')
+    swapped.chmod(0o600)
+    after_open(monkeypatch, path, lambda: os.replace(swapped, path))
+
+    state, access, text = agentconf.read_access(tmp_path)
+    assert (state, text) == ("ok", 'profile = "vetted"\n')
+    assert access == Access(profile="vetted")
+    assert path.read_text(encoding="utf-8").startswith('profile = "swapped"')
+
+
+def test_the_file_is_opened_exactly_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = write(tmp_path / ACCESS_NAME, 'profile = "sandboxed"\n')
+    seen = after_open(monkeypatch, path, lambda: None)
+    assert agentconf.read_access(tmp_path)[0] == "ok"
+    assert len(seen) == 1
+
+
+def test_a_writable_file_is_unsafe_before_it_is_anything_else(tmp_path: Path) -> None:
+    """The mode is judged before a byte is read, so undecodable-and-writable is not `corrupt`."""
+    path = tmp_path / ACCESS_NAME
+    path.write_bytes(b"\xff\xfe not utf-8")
+    path.chmod(0o666)
+    assert agentconf.read_access(tmp_path) == ("unsafe", None, None)
+
+
+def test_undecodable_bytes_are_corrupt(tmp_path: Path) -> None:
+    path = tmp_path / ACCESS_NAME
+    path.write_bytes(b"\xff\xfe not utf-8")
+    path.chmod(0o600)
+    assert agentconf.read_access(tmp_path) == ("corrupt", None, None)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file whatever its mode says")
+def test_a_file_that_may_not_be_read_is_corrupt_not_absent(tmp_path: Path) -> None:
+    """Something is there. `absent` would launch as though the folder had no config at all."""
+    path = write(tmp_path / ACCESS_NAME, 'profile = "sandboxed"\n')
+    path.chmod(0o000)
+    assert agentconf.read_access(tmp_path) == ("corrupt", None, None)
+
+
+def test_a_directory_of_that_name_is_absent(tmp_path: Path) -> None:
+    (tmp_path / ACCESS_NAME).mkdir()
+    assert agentconf.read_access(tmp_path) == ("absent", None, None)
+
+
+def test_a_fifo_of_that_name_is_absent_and_does_not_hang_the_launch(tmp_path: Path) -> None:
+    """`mkfifo .access.toml` from inside the folder: a read-only open waits for a writer forever."""
+    os.mkfifo(tmp_path / ACCESS_NAME, 0o600)
+    with must_not_block():
+        assert agentconf.read_access(tmp_path) == ("absent", None, None)
+
+
+def test_line_endings_are_normalised_as_they_always_were(tmp_path: Path) -> None:
+    """Every approval already stored is a digest of text read this way; raw bytes would stale them all."""
+    path = tmp_path / ACCESS_NAME
+    path.write_bytes(b'profile = "sandboxed"\r\n')
+    path.chmod(0o600)
+    assert agentconf.read_access(tmp_path)[2] == 'profile = "sandboxed"\n'
+
+
+def _directory(path: Path) -> None:
+    path.mkdir()
+
+
+def _writable(path: Path) -> None:
+    path.write_text('profile = "sandboxed"\n', encoding="utf-8")
+    path.chmod(0o666)
+
+
+def _undecodable(path: Path) -> None:
+    path.write_bytes(b"\xff\xfe")
+    path.chmod(0o600)
+
+
+def _good(path: Path) -> None:
+    path.write_text('profile = "sandboxed"\n', encoding="utf-8")
+    path.chmod(0o600)
+
+
+@pytest.mark.parametrize(
+    ("make", "state"),
+    [(_directory, "absent"), (_writable, "unsafe"), (_undecodable, "corrupt"), (_good, "ok")],
+)
+def test_the_descriptor_is_closed_on_every_way_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make: Callable[[Path], None], state: str
+) -> None:
+    """One leaked per launch is invisible until a long-lived caller runs out.
+
+    The early returns are where it happens, and the directory is the sharp one:
+    `os.fdopen` raises on it and does not close a descriptor it was handed.
+    """
+    path = tmp_path / ACCESS_NAME
+    make(path)
+    seen = after_open(monkeypatch, path, lambda: None)
+    assert agentconf.read_access(tmp_path)[0] == state
+    assert len(seen) == 1
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.fstat(seen[0])
 
 
 def test_a_wrongly_typed_value_is_refused_not_dropped(tmp_path: Path) -> None:

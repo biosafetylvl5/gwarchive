@@ -41,10 +41,12 @@ reads it.
 
 import contextlib
 import difflib
+import errno
 import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 import tomllib
 from collections.abc import Mapping, Sequence
@@ -184,22 +186,94 @@ def read_user_config(path: Path | None = None) -> tuple[str, dict[str, object] |
     return _load(path if path is not None else user_config_path())
 
 
-def _unsafe_reason(path: Path) -> str | None:
-    """Why this file must not be trusted, or None.
+# Both are spelled through getattr because neither flag exists on Windows, and
+# `os.O_NOFOLLOW` there is an AttributeError at IMPORT -- of a module the whole
+# command tree loads, so every command would die over a flag one of them uses.
+# Zero is the identity for `|`, and `_read_access_file` says what it does
+# instead when the flag is missing.
+_NOFOLLOW: int = getattr(os, "O_NOFOLLOW", 0)
+_NONBLOCK: int = getattr(os, "O_NONBLOCK", 0)
 
-    Both checks are cheap and close the dull attacks. A symlink is refused
-    outright rather than resolved: following one would let a folder point at a
-    file outside itself and have its contents treated as that folder's wishes.
+_SYMLINK_ERRNOS = frozenset({errno.ELOOP, errno.EMLINK})
+"""What ``O_NOFOLLOW`` raises on a symlink: ELOOP on Linux and macOS, EMLINK on the BSDs."""
+
+
+def _read_access_file(folder: Path) -> tuple[str, str | None]:
+    """The folder config's text, through ONE descriptor: ``absent`` / ``unsafe`` / ``corrupt`` / ``ok``.
+
+    Text comes back only with ``ok``. It is the raw text, not the parsed table:
+    a comment is content a human should be shown again if it changes, and
+    hashing the parse would call a rewritten comment identical.
+
+    Everything asked about the file is asked of the descriptor, and that is the
+    point of this function. It used to be `is_file()`, then `is_symlink()`,
+    then `stat()`, then `read_text()` -- four separate looks at a NAME, in a
+    directory the launched agent can write. Between any two of them the name
+    could be pointed somewhere else, so "it is not a symlink" and "it is not
+    group-writable" described a file that was not necessarily the one read. The
+    damage was bounded, because the bytes read were still the bytes hashed and
+    approved, but the symlink refusal was advisory: swap a regular file for a
+    link after the check and the link was followed, and a folder got to speak
+    for a file outside itself. An open descriptor cannot be re-pointed, so the
+    mode that is checked, the type that is checked and the bytes that are
+    returned now all belong to one file.
+
+    Three details, each of which is a state this function must not get wrong:
+
+    ``O_NOFOLLOW`` makes the kernel refuse a symlink in the same call that would
+    have followed it. That refusal is ELOOP (EMLINK on the BSDs), which is an
+    OSError like any other -- caught generically it would read as ``corrupt``
+    and tell the user their TOML is broken. It is ``unsafe``. A DANGLING link
+    is ``unsafe`` too, where it used to be ``absent``: telling the two apart
+    takes a second look at the name, which is the thing being removed.
+
+    ``O_NONBLOCK`` is for a FIFO. Opening one read-only blocks until a writer
+    turns up, so `mkfifo .access.toml` -- one line, from inside the folder --
+    would hang every `g agent` there forever. `is_file()` used to turn a FIFO
+    away before any open; now the open comes first, so it must not block. On a
+    regular file the flag does nothing.
+
+    The descriptor is a plain int until `fstat` has called it a regular file.
+    `os.fdopen` on a directory raises, and for a descriptor it was handed it
+    does NOT close it on the way out, so wrapping first would leak one per
+    launch in a folder holding a directory of this name.
+
+    Only the final path component is protected: `O_NOFOLLOW` says nothing about
+    a symlinked parent. That is the right boundary -- the folder is whatever
+    the command resolved, and the question here is what that folder says.
     """
-    if path.is_symlink():
-        return "it is a symlink"
+    path = folder / ACCESS_NAME
+    if not _NOFOLLOW and path.is_symlink():
+        # No O_NOFOLLOW (Windows). The advisory check is all there is, and
+        # advisory beats following every link without a word.
+        return "unsafe", None
     try:
-        mode = path.stat().st_mode
-    except OSError:  # pragma: no cover -- is_file() already succeeded
-        return "it could not be read"
-    if mode & 0o022:
-        return "it is writable by group or other"
-    return None
+        fd = os.open(path, os.O_RDONLY | _NOFOLLOW | _NONBLOCK)
+    except (FileNotFoundError, NotADirectoryError):
+        return "absent", None
+    except OSError as exc:
+        # Anything else means something IS there and cannot be read -- a file
+        # with no read bit, most often. That was `corrupt` before, and a
+        # refusal is the right answer to "present but unreadable".
+        return ("unsafe" if exc.errno in _SYMLINK_ERRNOS else "corrupt"), None
+    try:
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode):
+            # A directory, a FIFO, a device: not a config, same as before.
+            return "absent", None
+        if mode & 0o022:
+            # Group- or other-writable. Checked BEFORE the read, as it always
+            # was, so a writable file is unsafe whatever it contains.
+            return "unsafe", None
+        # Text mode with universal newlines, exactly what `read_text` did:
+        # every approval already on disk is a digest of text read that way.
+        with os.fdopen(fd, encoding="utf-8", closefd=False) as handle:
+            return "ok", handle.read()
+    except (ValueError, OSError):
+        # ValueError covers UnicodeDecodeError: bytes that are not UTF-8.
+        return "corrupt", None
+    finally:
+        os.close(fd)
 
 
 def read_access(folder: Path) -> tuple[str, Access | None, str | None]:
@@ -221,23 +295,19 @@ def read_access(folder: Path) -> tuple[str, Access | None, str | None]:
     A file carrying executable keys and nothing else is ``foreign``: not ours,
     so never read, so it grants nothing.
     """
-    path = folder / ACCESS_NAME
-    if not path.is_file():
-        return "absent", None, None
-    if _unsafe_reason(path) is not None:
-        return "unsafe", None, None
     # ONE read. The bytes parsed here are the bytes the caller hands to
     # `approval_state`, so the file cannot be one thing when it is checked and
     # another when it is used. Re-reading in each function left exactly that
     # gap, and a process with write access to the folder -- an agent already
-    # running in it -- could sit in the middle of it.
-    text = _access_text(path.parent)
+    # running in it -- could sit in the middle of it. `_read_access_file`
+    # closes the same gap one level down, between the checks and the read.
+    state, text = _read_access_file(folder)
     if text is None:
-        # NOT "absent": is_file() succeeded, so something is there -- the
-        # bytes just do not decode. Reading that as absent made a file of
-        # random bytes silently equivalent to no file at all, while `_load`
-        # called the same case corrupt.
-        return "corrupt", None, None
+        # `corrupt` here is bytes that do not decode. NOT "absent": something
+        # is there. Reading that as absent made a file of random bytes
+        # silently equivalent to no file at all, while `_load` called the same
+        # case corrupt.
+        return state, None, None
     try:
         data: dict[str, object] = tomllib.loads(text)
     except ValueError:
@@ -454,22 +524,6 @@ def read_approvals(store: Path | None = None) -> dict[str, dict[str, str]]:
         for key, value in data.items()
         if isinstance(key, str) and isinstance(value, dict)
     }
-
-
-def _access_text(folder: Path) -> str | None:
-    """The folder config's raw bytes as text, or None if unreadable.
-
-    Raw text, not the parsed table: a comment is content a human should be
-    shown again if it changes, and hashing the parse would call a rewritten
-    comment identical.
-    """
-    path = folder / ACCESS_NAME
-    if not path.is_file():
-        return None
-    try:
-        return path.read_text(encoding="utf-8")
-    except (ValueError, OSError):
-        return None
 
 
 def approval_state(folder: Path, text: str | None, store: Path | None = None) -> str:
