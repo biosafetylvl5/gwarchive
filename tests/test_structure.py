@@ -52,7 +52,7 @@ LAYER = {
 SEAMS = {"clock", "external", "tarball"}
 PATCHED = {
     "clock": {"today", "now_stamp", "archive_stamp"},
-    "external": {"run_rclone", "run_zstd", "run_pokeget"},
+    "external": {"run_rclone", "run_zstd", "run_pokeget", "run_agent"},
     "tarball": {"pick_codec", "create_archive"},
 }
 

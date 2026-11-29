@@ -16,7 +16,7 @@ src/gwarchive/
     paths.py        archive root, walking, prefix resolution, allocation
     tombstone.py    .gwarchive-offload.json read/write, tolerant JSON readers
     agentconf.py    agents.toml / .access.toml, the capability split
-    external.py     rclone / zstd / pokeget, remote target validation    SEAM
+    external.py     rclone / zstd / pokeget / agent, remote targets    SEAM
     destination.py  resolve_destination, the pre-flight guards, run_fs
     tarball.py      codecs, tar streaming, hashing, the version index    SEAM
     sync.py         staging, scratch space, retention, target resolution
@@ -71,11 +71,11 @@ imports with `ast`; a text search misfires on strings like `naming.py`'s
 
 **2. Patched callables are imported as modules, never by name.**
 
-| Module     | Patched                                 |
-| ---------- | --------------------------------------- |
-| `clock`    | `today`, `now_stamp`, `archive_stamp`   |
-| `external` | `run_rclone`, `run_zstd`, `run_pokeget` |
-| `tarball`  | `pick_codec`, `create_archive`          |
+| Module     | Patched                                              |
+| ---------- | ---------------------------------------------------- |
+| `clock`    | `today`, `now_stamp`, `archive_stamp`                |
+| `external` | `run_rclone`, `run_zstd`, `run_pokeget`, `run_agent` |
+| `tarball`  | `pick_codec`, `create_archive`                       |
 
 Write `tarball.pick_codec()`, not `from gwarchive.tarball import pick_codec`: a
 from-import binds the real function, and the test double never reaches it.

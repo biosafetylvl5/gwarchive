@@ -1,4 +1,4 @@
-"""Everything that leaves this process: rclone, zstd, pokeget, and remote targets.
+"""Everything that leaves this process: rclone, zstd, pokeget, the agent, and remote targets.
 
 One monkeypatchable function per external tool, and `grep -c subprocess` over
 this package equals 1. That is the invariant -- three files would be three
@@ -20,7 +20,8 @@ green "Pushed".
 
 import os
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 from gwarchive.naming import TOMBSTONE_NAME
 from gwarchive.output import die, program, spinner
@@ -172,3 +173,55 @@ def run_pokeget(args: Sequence[str]) -> subprocess.CompletedProcess[str] | None:
         return subprocess.run(["pokeget", *args], text=True, check=False)
     except FileNotFoundError:
         return None
+
+
+def run_agent(
+    argv: Sequence[str],
+    env: Mapping[str, str] | None = None,
+    cwd: Path | None = None,
+    replace_process: bool = True,
+) -> int:
+    """Launch a configured agent. The last thing this process does, by default.
+
+    ``replace_process`` uses ``os.execvpe``, so the agent inherits the terminal
+    outright: tty, signals, job control and exit status, with nothing of ours
+    left in the middle to garble them. Nothing after the call runs -- which is
+    why every check `g agent` makes has to happen before it, and why `--json`
+    resolves without launching rather than writing a receipt that could never
+    be printed.
+
+    A caller that must keep running passes ``replace_process=False`` and gets
+    the exit code back. That path exists for tests and for a future profile
+    that wants a receipt; the default is exec because an agent is an
+    interactive program, not a subcommand.
+
+    ``env`` ADDS to the inherited environment rather than replacing it. An
+    agent needs HOME, PATH and a terminal description to be usable at all, and
+    deciding what a command may see is the job of the command -- `omp-sandboxed`
+    does exactly that -- not of the thing that starts it.
+    """
+    environ = {**os.environ, **(env or {})}
+    command = list(argv)
+    if not command:  # pragma: no cover -- build_argv cannot produce one
+        raise die("the resolved profile produced an empty command")
+    try:
+        # if/else, not a fall-through. `os.execvpe` is NoReturn, so a bare
+        # statement followed by the subprocess call reads fine and cannot be
+        # guarded -- mypy's warn_unreachable rejects any line after it. The
+        # else makes a double launch structurally impossible instead, which
+        # matters because the failure is silent: a stand-in that returns
+        # rather than exec'ing sends the same command straight into
+        # subprocess.run, and the suite really did start an agent that way.
+        if replace_process:
+            if cwd is not None:
+                os.chdir(cwd)
+            os.execvpe(command[0], command, environ)
+        else:
+            return subprocess.run(command, cwd=cwd, env=environ, check=False).returncode
+    except FileNotFoundError as exc:
+        raise die(
+            f"{command[0]} is not on your PATH.",
+            fix=f"install it, or point the profile's 'command' at it: {program()} agent --show",
+        ) from exc
+    except OSError as exc:
+        raise die(f"could not start {command[0]}: {exc}") from exc
