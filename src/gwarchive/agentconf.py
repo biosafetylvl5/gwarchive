@@ -9,10 +9,17 @@ whatever confined it, on its next launch.
 Hence the split this module exists to enforce. Keys divide into two kinds:
 
     executable   command, env, share_args, share_rw_args, exec
-    declarative  profile, share, share_rw, args
+    declarative  profile, share, share_rw
+    opt-in       args -- see below
 
-Executable keys are read ONLY from the user config, which lives outside the
-archive. A folder may *select* a profile you already trust and name folders it
+`args` is the awkward one, and it is called out rather than filed under
+"declarative": it appends to the agent's argv, so for any command with a
+permission flag -- or a profile whose `command` stops short of naming what to
+run -- a folder could change what happens. It is therefore refused unless the
+chosen profile sets `allow_folder_args = true`.
+
+The other executable keys are read ONLY from the user config, which lives
+outside the archive. A folder may *select* a profile you already trust and name folders it
 wants shown -- never what runs. `read_access` refuses a folder file that
 oversteps rather than ignoring the offending key, because silently dropping it
 would leave the folder's author believing something took effect.
@@ -86,6 +93,7 @@ class Profile:
     share_rw_args: tuple[str, ...] = ()
     env: Mapping[str, str] = field(default_factory=dict)
     replace_process: bool = True
+    allow_folder_args: bool = False
 
 
 @dataclass(frozen=True)
@@ -111,9 +119,10 @@ class Resolution:
 def user_config_path() -> Path:
     """Where the user config lives, honouring ``$XDG_CONFIG_HOME``.
 
-    Read from the environment on every call rather than cached at import: the
-    test suite's ``isolate`` fixture repoints ``$XDG_CONFIG_HOME`` per test, and
-    a module-level constant would capture whatever the first import saw.
+    Read from the environment on every call rather than cached at import: a
+    module-level constant would capture whatever the first import saw, and the
+    command tests repoint ``$XDG_CONFIG_HOME`` per test so they never read the
+    developer's own config.
     """
     xdg = os.environ.get("XDG_CONFIG_HOME")
     base = Path(xdg) if xdg else Path.home() / ".config"
@@ -186,7 +195,7 @@ def _unsafe_reason(path: Path) -> str | None:
     return None
 
 
-def read_access(folder: Path) -> tuple[str, Access | None]:
+def read_access(folder: Path) -> tuple[str, Access | None, str | None]:
     """A folder's `.access.toml`, and which of six states it is in.
 
     ``absent`` / ``unsafe`` / ``corrupt`` / ``foreign`` / ``forbidden`` / ``ok``.
@@ -207,26 +216,38 @@ def read_access(folder: Path) -> tuple[str, Access | None]:
     """
     path = folder / ACCESS_NAME
     if not path.is_file():
-        return "absent", None
-    reason = _unsafe_reason(path)
-    if reason is not None:
-        return "unsafe", None
-    state, data = _load(path)
-    if state != "ok" or data is None:
-        return state, None
+        return "absent", None, None
+    if _unsafe_reason(path) is not None:
+        return "unsafe", None, None
+    # ONE read. The bytes parsed here are the bytes the caller hands to
+    # `approval_state`, so the file cannot be one thing when it is checked and
+    # another when it is used. Re-reading in each function left exactly that
+    # gap, and a process with write access to the folder -- an agent already
+    # running in it -- could sit in the middle of it.
+    text = _access_text(path.parent)
+    if text is None:  # pragma: no cover -- is_file() just succeeded
+        return "absent", None, None
+    try:
+        data: dict[str, object] = tomllib.loads(text)
+    except ValueError:
+        return "corrupt", None, text
 
     declared = DECLARATIVE_KEYS & data.keys()
     if not declared:
-        return "foreign", None
+        return "foreign", None, text
     if EXECUTABLE_KEYS & data.keys():
-        return "forbidden", None
+        return "forbidden", None, text
 
     profile = data.get("profile")
-    return "ok", Access(
-        profile=profile if isinstance(profile, str) else None,
-        share=_strings(data.get("share")) or (),
-        share_rw=_strings(data.get("share_rw")) or (),
-        args=_strings(data.get("args")) or (),
+    return (
+        "ok",
+        Access(
+            profile=profile if isinstance(profile, str) else None,
+            share=_strings(data.get("share")) or (),
+            share_rw=_strings(data.get("share_rw")) or (),
+            args=_strings(data.get("args")) or (),
+        ),
+        text,
     )
 
 
@@ -255,6 +276,7 @@ def select_profile(data: Mapping[str, object], name: str) -> Profile:
         raise ConfigError(f"profile {name!r} has no 'command' (a non-empty list of strings)")
 
     replace = entry.get("exec")
+    allow_args = entry.get("allow_folder_args")
     return Profile(
         name=name,
         command=command,
@@ -262,6 +284,7 @@ def select_profile(data: Mapping[str, object], name: str) -> Profile:
         share_rw_args=_strings(entry.get("share_rw_args")) or (),
         env=_str_map(entry.get("env")) or {},
         replace_process=replace if isinstance(replace, bool) else True,
+        allow_folder_args=allow_args if isinstance(allow_args, bool) else False,
     )
 
 
@@ -417,7 +440,7 @@ def read_approvals(store: Path | None = None) -> dict[str, dict[str, str]]:
     }
 
 
-def access_text(folder: Path) -> str | None:
+def _access_text(folder: Path) -> str | None:
     """The folder config's raw bytes as text, or None if unreadable.
 
     Raw text, not the parsed table: a comment is content a human should be
@@ -433,7 +456,7 @@ def access_text(folder: Path) -> str | None:
         return None
 
 
-def approval_state(folder: Path, store: Path | None = None) -> str:
+def approval_state(folder: Path, text: str | None, store: Path | None = None) -> str:
     """``absent`` / ``unapproved`` / ``stale`` / ``ok`` for a folder's config.
 
     Keyed on the folder's absolute path AND the content digest. The path half
@@ -442,7 +465,6 @@ def approval_state(folder: Path, store: Path | None = None) -> str:
     reading -- the same config in a different place is a different grant -- but
     it is friction in an archive where renaming is routine.
     """
-    text = access_text(folder)
     if text is None:
         return "absent"
     record = read_approvals(store).get(str(folder.resolve()))
@@ -451,14 +473,13 @@ def approval_state(folder: Path, store: Path | None = None) -> str:
     return "ok" if record.get("digest") == digest(text) else "stale"
 
 
-def approval_diff(folder: Path, store: Path | None = None) -> list[str]:
+def approval_diff(folder: Path, text: str | None, store: Path | None = None) -> list[str]:
     """What changed since approval, as unified diff lines. Empty if nothing did.
 
     This is why the store keeps the approved CONTENT and not only its digest. A
     refusal that says merely "it changed" sends you off to diff it by hand, and
     the one job approvals have is that a human reads the thing.
     """
-    text = access_text(folder)
     if text is None:
         return []
     record = read_approvals(store).get(str(folder.resolve())) or {}
@@ -472,14 +493,13 @@ def approval_diff(folder: Path, store: Path | None = None) -> list[str]:
     )
 
 
-def approve(folder: Path, store: Path | None = None) -> None:
+def approve(folder: Path, text: str | None, store: Path | None = None) -> None:
     """Record the folder's config as read and accepted.
 
     Written atomically and 0600: a half-written store reads as corrupt, which
     fails closed and would make every folder ask again, and the file records
     which folders you work in.
     """
-    text = access_text(folder)
     if text is None:
         raise ConfigError(f"no {ACCESS_NAME} in {folder}")
     path = store if store is not None else approvals_path()

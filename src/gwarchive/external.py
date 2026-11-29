@@ -191,9 +191,8 @@ def run_agent(
     be printed.
 
     A caller that must keep running passes ``replace_process=False`` and gets
-    the exit code back. That path exists for tests and for a future profile
-    that wants a receipt; the default is exec because an agent is an
-    interactive program, not a subcommand.
+    the exit code back. A profile sets that with ``exec = false``; the default
+    is exec, because an agent is an interactive program, not a subcommand.
 
     ``env`` ADDS to the inherited environment rather than replacing it. An
     agent needs HOME, PATH and a terminal description to be usable at all, and
@@ -219,6 +218,11 @@ def run_agent(
         else:
             return subprocess.run(command, cwd=cwd, env=environ, check=False).returncode
     except FileNotFoundError as exc:
+        # cwd is checked first: a missing folder also raises FileNotFoundError
+        # here, and reporting that as "not on your PATH" sends you hunting for
+        # the wrong thing.
+        if cwd is not None and not Path(cwd).is_dir():
+            raise die(f"{cwd} is not a directory") from exc
         raise die(
             f"{command[0]} is not on your PATH.",
             fix=f"install it, or point the profile's 'command' at it: {program()} agent --show",

@@ -1,8 +1,9 @@
 """`g agent`: resolution, pre-flight and the refusals.
 
 Driven through the CLI and asserted against --json, like the rest of the
-suite. Nothing here launches anything: the exec path lands separately, and
-these are the checks that must all pass before it can.
+suite. Nothing here starts a real program: conftest's `never_really_exec`
+makes a real exec an error, and the launching tests patch `external.run_agent`
+to observe what would have started.
 """
 
 import json
@@ -58,7 +59,7 @@ def test_json_resolves_a_plan_without_launching(archive: Path, folder: Path, use
     """--json owns stdout; an agent would write over it the moment it started."""
     payload = plan("agent", "P0001", "--path", archive)
     assert payload["profile"] == "plain"
-    assert payload["argv"] == ["echo"]
+    assert Path(payload["argv"][0]).name == "echo"
     assert payload["folder"] == str(folder.absolute())
     assert payload["approval"] == "absent"
 
@@ -75,7 +76,7 @@ def test_shares_are_resolved_to_absolute_paths(archive: Path, folder: Path, user
     beta = archive / "Project" / "P0002 Beta"
     payload = plan("agent", "P0001", "--profile", "sharing", "--with", "P0002", "--path", archive)
     assert payload["shares"] == [str(beta.absolute())]
-    assert payload["argv"] == ["echo", "--with", str(beta.absolute())]
+    assert payload["argv"][1:] == ["--with", str(beta.absolute())]
 
 
 def test_folder_config_and_flags_both_contribute(archive: Path, folder: Path, user_config: Path) -> None:
@@ -261,7 +262,7 @@ def test_a_plain_invocation_launches(
     result = run("agent", "P0001", "--path", archive)
     assert result.exit_code == 0
     assert len(launches) == 1
-    assert launches[0]["argv"] == ["echo"]
+    assert Path(launches[0]["argv"][0]).name == "echo"
     assert launches[0]["cwd"] == folder
     assert launches[0]["replace"] is True
 
@@ -338,3 +339,87 @@ def test_nothing_launches_when_pre_flight_refuses(
     result = run("agent", "P0001", *args, "--path", archive)
     assert result.exit_code == 2
     assert launches == []
+
+
+def test_the_binary_is_resolved_before_the_chdir(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """argv[0] is absolute, so a relative PATH entry cannot resolve inside the folder.
+
+    run_agent chdirs into the folder before exec. Passing a bare name would let
+    a PATH entry like `bin` or an empty element resolve against the folder --
+    which the agent can write to -- and a planted binary would win.
+    """
+    run("agent", "P0001", "--path", archive)
+    assert Path(launches[0]["argv"][0]).is_absolute()
+
+
+def test_a_planted_binary_in_the_folder_does_not_win(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    launches: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The concrete attack: a relative PATH entry plus a writable folder."""
+    real = tmp_path / "realbin"
+    real.mkdir()
+    (real / "mytool").write_text("#!/bin/sh\necho real\n")
+    (real / "mytool").chmod(0o755)
+    planted = folder / "bin"
+    planted.mkdir()
+    (planted / "mytool").write_text("#!/bin/sh\necho planted\n")
+    (planted / "mytool").chmod(0o755)
+    user_config.write_text('default = "t"\n\n[profile.t]\ncommand = ["mytool"]\n', encoding="utf-8")
+    # A relative entry FIRST, which is the whole hazard.
+    monkeypatch.setenv("PATH", f"bin:{real}")
+    run("agent", "P0001", "--path", archive)
+    assert launches, "should have launched"
+    assert Path(launches[0]["argv"][0]).parent == real, launches[0]["argv"][0]
+
+
+# ---------------------------------------------------------------------------
+# Folder `args` -- opt-in, because it reaches argv
+# ---------------------------------------------------------------------------
+
+
+def test_folder_args_are_refused_by_default(archive: Path, folder: Path, user_config: Path) -> None:
+    """`args` appends to argv, so by default a folder may not supply it.
+
+    For any command with a permission flag -- or a profile whose `command`
+    stops short of naming what to run -- this is a folder choosing what
+    happens.
+    """
+    access(folder, 'profile = "plain"\nargs = ["--dangerously-skip-permissions"]\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 2
+    assert "allow_folder_args" in result.output
+
+
+def test_folder_args_reach_argv_when_the_profile_opts_in(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    user_config.write_text(
+        'default = "open"\n\n[profile.open]\ncommand = ["echo"]\nallow_folder_args = true\n',
+        encoding="utf-8",
+    )
+    access(folder, 'profile = "open"\nargs = ["--model", "opus"]\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--path", archive)
+    assert launches[0]["argv"][1:] == ["--model", "opus"]
+
+
+def test_folder_args_are_appended_raw(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """Not placeholder-expanded: a folder must not reach the expansion machinery."""
+    user_config.write_text(
+        'default = "open"\n\n[profile.open]\ncommand = ["echo"]\nallow_folder_args = true\n',
+        encoding="utf-8",
+    )
+    access(folder, 'profile = "open"\nargs = ["{folder}"]\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--path", archive)
+    assert launches[0]["argv"][1:] == ["{folder}"]

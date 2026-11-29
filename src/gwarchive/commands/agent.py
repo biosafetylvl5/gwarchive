@@ -115,7 +115,8 @@ def agent(
     """Start a configured agent in a folder.
 
     Profiles live in `agents.toml`; a folder may select one, and name folders
-    to share, in its own `.access.toml`. A folder can never say what runs.
+    to share, in its own `.access.toml`. A folder cannot say what runs, and
+    cannot add arguments unless its profile sets `allow_folder_args`.
 
         gwarchive agent P0104
         gwarchive agent P0104 --with P0097
@@ -127,14 +128,6 @@ def agent(
     require_archive(base_path)
     folder, category = _folder_for(selector, base_path)
 
-    if approve:
-        try:
-            agentconf.approve(folder)
-        except ConfigError as exc:
-            raise die(str(exc), code=2) from exc
-        ok(f"Approved {ACCESS_NAME} in {folder.name}")
-        return
-
     if is_offloaded(folder):
         raise die(
             f"{folder.name} is offloaded; its files are on the remote",
@@ -142,7 +135,10 @@ def agent(
             fix=f"{program()} pull {folder_prefix(folder.name) or folder.name}",
         )
 
-    state, access = agentconf.read_access(folder)
+    # One read of the folder config, carried from here on. Re-reading it per
+    # check is what let the file be one thing when approved and another when
+    # launched.
+    state, access, text = agentconf.read_access(folder)
     if state in _ACCESS_REFUSALS:
         raise die(_ACCESS_REFUSALS[state], code=2)
 
@@ -150,8 +146,31 @@ def agent(
     # file existing, so without this an unrelated `.access.toml` -- a foreign
     # one, which we ignore entirely -- would still demand approval for
     # something that has no effect on the launch.
-    approval = agentconf.approval_state(folder) if state == "ok" else "absent"
+    approval = agentconf.approval_state(folder, text) if state == "ok" else "absent"
+
+    if approve:
+        # Deliberately AFTER the refusals above: approving used to run first,
+        # so it would happily record a symlinked, corrupt, foreign or
+        # command-bearing file -- copying whatever the symlink pointed at into
+        # the approvals store.
+        if state != "ok" or text is None:
+            raise die(f"nothing to approve: {ACCESS_NAME} is {state}", code=2)
+        _print_config(text)
+        if dry_run or as_json:
+            # --approve is a write. --dry-run must not perform it, and --json
+            # owns stdout, so there is nowhere to print what is being approved.
+            note("not approving")
+            return
+        agentconf.approve(folder, text)
+        ok(f"Approved {ACCESS_NAME} in {folder.name}")
+        return
+
     if approval in ("unapproved", "stale") and not show:
+        if approval == "stale":
+            # What changed, not merely that something did. A one-line flip from
+            # one profile to another is easy to miss on re-approval.
+            for line in agentconf.approval_diff(folder, text):
+                note(Text(f"  {line.rstrip()}"))
         raise die(
             f"{ACCESS_NAME} in {folder.name} has not been approved"
             if approval == "unapproved"
@@ -179,6 +198,17 @@ def agent(
             args=merged.args,
         )
         chosen = agentconf.select_profile(user_data, resolution.profile_name)
+        if access is not None and access.args and not chosen.allow_folder_args:
+            # `args` appends to argv, so a folder supplying it can reach a
+            # permission flag, or -- for a profile whose `command` stops short
+            # of naming what to run, like the container example -- choose the
+            # program outright. Refused rather than dropped, so the folder's
+            # author is not left believing it took effect.
+            raise die(
+                f"{ACCESS_NAME} sets 'args', which profile {chosen.name!r} does not allow",
+                code=2,
+                fix=f"set allow_folder_args = true under [profile.{chosen.name}] if that is intended",
+            )
         facts = {
             "folder": str(folder.absolute()),
             "name": folder.name,
@@ -192,12 +222,19 @@ def agent(
         raise die(str(exc), code=2) from exc
 
     environment = dict(zip(chosen.env, env, strict=True))
-    if shutil.which(argv[0]) is None:
+    # Resolve to an absolute path HERE, in the cwd we were launched from, and
+    # hand that to run_agent. Resolving by bare name and letting exec search
+    # again is a hole: run_agent chdirs into the folder first, so a relative
+    # PATH entry -- `bin`, `./node_modules/.bin`, an empty element -- would
+    # then resolve inside the agent-writable folder, and a planted binary wins.
+    resolved = shutil.which(argv[0])
+    if resolved is None:
         raise die(
             f"{argv[0]} is not on your PATH",
             code=2,
             fix=f"install it, or fix 'command' in {agentconf.user_config_path()}",
         )
+    argv = [resolved, *argv[1:]]
 
     if as_json:
         emit_json(
@@ -216,7 +253,7 @@ def agent(
         return
 
     launching = not (show or dry_run)
-    _report(folder, chosen.name, argv, environment, state, approval, launching, show)
+    _report(folder, chosen.name, argv, environment, state, approval, launching, show, text)
     if not launching:
         return
 
@@ -225,6 +262,19 @@ def agent(
     # with `exec`, the typer.Exit is unreachable, and it is only reached by a
     # profile that set `exec = false`, which wants its exit code honoured.
     raise typer.Exit(external.run_agent(argv, environment, folder, chosen.replace_process))
+
+
+def _print_config(text: str) -> None:
+    """The config's CONTENTS, not just its state.
+
+    Approving is meant to be a human reading the thing once, and
+    `.access.toml` is a dotfile that is easy to skim past in a folder pulled
+    from another machine. Shown before recording an approval, so "approved" is
+    never something you agreed to sight unseen.
+    """
+    caption(f"{ACCESS_NAME}:")
+    for line in text.splitlines():
+        note(Text(f"  | {line}"))
 
 
 def _report(
@@ -236,6 +286,7 @@ def _report(
     approval: str,
     launching: bool,
     show: bool,
+    text: str | None,
 ) -> None:
     """The human-readable plan. Same shape whether or not a launch follows.
 
@@ -252,14 +303,7 @@ def _report(
         note(Text(f"  {key}={value}"))
     if access_state == "ok":
         note(Text(f"  {ACCESS_NAME}: {approval}"))
-    if show:
-        # The contents, not just the state. Approving is meant to be a human
-        # reading the thing once, and `.access.toml` is a dotfile that is easy
-        # to skim past in a folder pulled from somewhere else.
-        body = agentconf.access_text(folder)
-        if body:
-            caption(f"{ACCESS_NAME}:")
-            for line in body.splitlines():
-                note(Text(f"  | {line}"))
+    if show and text is not None:
+        _print_config(text)
     if not launching:
         note("not launching")
