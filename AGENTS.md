@@ -15,6 +15,7 @@ src/gwarchive/
     output.py       consoles, QUIET/VERBOSE, every emitter, die, program()
     paths.py        archive root, walking, prefix resolution, allocation
     tombstone.py    .gwarchive-offload.json read/write, tolerant JSON readers
+    agentconf.py    agents.toml / .access.toml, the capability split
     external.py     rclone / zstd / pokeget, remote target validation    SEAM
     destination.py  resolve_destination, the pre-flight guards, run_fs
     tarball.py      codecs, tar streaming, hashing, the version index    SEAM
@@ -54,15 +55,15 @@ changing either.
 
 **1. Imports point downward.** A module may import its own layer or below.
 
-| Layer | Modules                          |
-| ----- | -------------------------------- |
-| 0     | `naming`, `clock`, `__init__`    |
-| 1     | `output`                         |
-| 2     | `paths`, `tombstone`, `external` |
-| 3     | `destination`, `tarball`         |
-| 4     | `sync`, `options`                |
-| 5     | `commands/*`                     |
-| 6     | `__main__`                       |
+| Layer | Modules                                       |
+| ----- | --------------------------------------------- |
+| 0     | `naming`, `clock`, `__init__`                 |
+| 1     | `output`                                      |
+| 2     | `paths`, `tombstone`, `external`, `agentconf` |
+| 3     | `destination`, `tarball`                      |
+| 4     | `sync`, `options`                             |
+| 5     | `commands/*`                                  |
+| 6     | `__main__`                                    |
 
 `output` is layer 1 because everything calls `die()` on it. The guard parses
 imports with `ast`; a text search misfires on strings like `naming.py`'s

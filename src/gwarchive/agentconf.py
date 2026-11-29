@@ -1,0 +1,306 @@
+"""Agent launcher configuration: `agents.toml` (yours) and `.access.toml` (a folder's).
+
+`g agent` runs a command this file resolves. That single sentence is the whole
+threat model: the folder half of this configuration lives inside a directory an
+agent can write to, so if a folder could name the command, any agent able to
+write its own project could have arbitrary argv executed as you, outside
+whatever confined it, on its next launch.
+
+Hence the split this module exists to enforce. Keys divide into two kinds:
+
+    executable   command, env, share_args, share_rw_args, exec
+    declarative  profile, share, share_rw, args
+
+Executable keys are read ONLY from the user config, which lives outside the
+archive. A folder may *select* a profile you already trust and name folders it
+wants shown -- never what runs. `read_access` refuses a folder file that
+oversteps rather than ignoring the offending key, because silently dropping it
+would leave the folder's author believing something took effect.
+
+Both readers are tolerant in the same spirit as `tombstone`: this is untrusted
+input that arrives over the network. `.access.toml` travels with the folder, so
+a file read here may have been written on another machine, restored from a
+backup, or pushed by someone else -- which is also why it is deliberately NOT
+in the `.gwarchive-*` namespace, whose members are stripped from both the
+rclone and the tarball paths (`naming._reserved_member`).
+
+The name `.access.toml` is not reserved, so a folder may carry one that belongs
+to something else entirely. A file with none of our declarative keys is
+therefore treated as ABSENT rather than as an error -- `g agent` must not break
+in a folder that merely shares the name. A file carrying only executable keys is
+likewise not ours, so it is ignored; it grants nothing precisely because nothing
+reads it.
+"""
+
+import os
+import re
+import tomllib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ACCESS_NAME = ".access.toml"
+"""The per-folder file. Travels with the folder; see the module docstring."""
+
+USER_CONFIG_NAME = "agents.toml"
+"""The per-user file, under ``$XDG_CONFIG_HOME/gwarchive`` or ``~/.config/gwarchive``."""
+
+EXECUTABLE_KEYS = frozenset({"command", "env", "share_args", "share_rw_args", "exec"})
+"""Keys that decide what runs. User config only -- see the module docstring."""
+
+DECLARATIVE_KEYS = frozenset({"profile", "share", "share_rw", "args"})
+"""Keys a folder may carry. They choose among what you already trust, and name data."""
+
+_FACT_TOKENS = frozenset({"folder", "name", "id", "category", "base"})
+"""Placeholders every template may use. ``path`` is extra, and only for share args."""
+
+# A token is a brace-wrapped identifier. A brace that does not open one -- `{`,
+# `a{b` -- is left alone, so a command wanting a literal brace still works.
+#
+# `${X}` therefore DOES match, and raises. That is deliberate: nothing here
+# expands shell variables, so a `${X}` written in a template would otherwise
+# reach the agent verbatim and look like a substitution that silently failed.
+# Saying so is better than passing it through. The cost is that a literal
+# `${X}` cannot be sent to an agent; nothing has wanted to yet.
+_TOKEN = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+class ConfigError(ValueError):
+    """Invalid configuration. The command layer turns this into exit 2."""
+
+
+@dataclass(frozen=True)
+class Profile:
+    """One launchable profile, as resolved from the user config."""
+
+    name: str
+    command: tuple[str, ...]
+    share_args: tuple[str, ...] = ()
+    share_rw_args: tuple[str, ...] = ()
+    env: Mapping[str, str] = field(default_factory=dict)
+    replace_process: bool = True
+
+
+@dataclass(frozen=True)
+class Access:
+    """What a folder's `.access.toml` asked for. Declarative keys only, by construction."""
+
+    profile: str | None = None
+    share: tuple[str, ...] = ()
+    share_rw: tuple[str, ...] = ()
+    args: tuple[str, ...] = ()
+
+
+def user_config_path() -> Path:
+    """Where the user config lives, honouring ``$XDG_CONFIG_HOME``.
+
+    Read from the environment on every call rather than cached at import: the
+    test suite's ``isolate`` fixture repoints ``$XDG_CONFIG_HOME`` per test, and
+    a module-level constant would capture whatever the first import saw.
+    """
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".config"
+    return base / "gwarchive" / USER_CONFIG_NAME
+
+
+def _strings(value: object) -> tuple[str, ...] | None:
+    """A list-of-strings field, or None if it is anything else.
+
+    TOML gives real types, so this is narrower than the tombstone readers need
+    to be -- but a list with one non-string in it still has to fail as a whole
+    rather than silently dropping the odd element out of an argv.
+    """
+    if not isinstance(value, list):
+        return None
+    if not all(isinstance(item, str) for item in value):
+        return None
+    return tuple(str(item) for item in value)
+
+
+def _str_map(value: object) -> Mapping[str, str] | None:
+    """A table of string-to-string, or None."""
+    if not isinstance(value, dict):
+        return None
+    if not all(isinstance(key, str) and isinstance(item, str) for key, item in value.items()):
+        return None
+    return {str(key): str(item) for key, item in value.items()}
+
+
+def _load(path: Path) -> tuple[str, dict[str, object] | None]:
+    """Parse a TOML file into ``(state, data)``: ``absent``, ``corrupt`` or ``ok``.
+
+    ValueError, not just ``tomllib.TOMLDecodeError`` (a subclass): a file that is
+    not valid UTF-8 raises UnicodeDecodeError from ``read_text``, also a
+    ValueError, and that has to read as corrupt rather than crash every caller.
+    """
+    if not path.is_file():
+        return "absent", None
+    try:
+        return "ok", tomllib.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return "corrupt", None
+
+
+def read_user_config(path: Path | None = None) -> tuple[str, dict[str, object] | None]:
+    """The user config: ``absent`` / ``corrupt`` / ``ok``.
+
+    No safety checks on this one. It is yours, it lives outside the archive, and
+    nothing writes it but you -- the checks in `read_access` exist because that
+    file arrives from elsewhere.
+    """
+    return _load(path if path is not None else user_config_path())
+
+
+def _unsafe_reason(path: Path) -> str | None:
+    """Why this file must not be trusted, or None.
+
+    Both checks are cheap and close the dull attacks. A symlink is refused
+    outright rather than resolved: following one would let a folder point at a
+    file outside itself and have its contents treated as that folder's wishes.
+    """
+    if path.is_symlink():
+        return "it is a symlink"
+    try:
+        mode = path.stat().st_mode
+    except OSError:  # pragma: no cover -- is_file() already succeeded
+        return "it could not be read"
+    if mode & 0o022:
+        return "it is writable by group or other"
+    return None
+
+
+def read_access(folder: Path) -> tuple[str, Access | None]:
+    """A folder's `.access.toml`, and which of six states it is in.
+
+    ``absent`` / ``unsafe`` / ``corrupt`` / ``foreign`` / ``forbidden`` / ``ok``.
+
+    The distinction between ``foreign`` and ``forbidden`` is the load-bearing
+    one, and it is not symmetric on purpose:
+
+    ``foreign``   none of our declarative keys, so the file is not ours. Treated
+                  as absent by callers. The name is unreserved and perfectly
+                  ordinary, so another tool's file must not break `g agent`.
+    ``forbidden`` ours -- it selects a profile or names shares -- AND it carries
+                  an executable key. Refused loudly. This is the attack the
+                  module exists to stop, and a folder that tries it has to hear
+                  about it rather than have the key quietly dropped.
+
+    A file carrying executable keys and nothing else is ``foreign``: not ours,
+    so never read, so it grants nothing.
+    """
+    path = folder / ACCESS_NAME
+    if not path.is_file():
+        return "absent", None
+    reason = _unsafe_reason(path)
+    if reason is not None:
+        return "unsafe", None
+    state, data = _load(path)
+    if state != "ok" or data is None:
+        return state, None
+
+    declared = DECLARATIVE_KEYS & data.keys()
+    if not declared:
+        return "foreign", None
+    if EXECUTABLE_KEYS & data.keys():
+        return "forbidden", None
+
+    profile = data.get("profile")
+    return "ok", Access(
+        profile=profile if isinstance(profile, str) else None,
+        share=_strings(data.get("share")) or (),
+        share_rw=_strings(data.get("share_rw")) or (),
+        args=_strings(data.get("args")) or (),
+    )
+
+
+def default_profile_name(data: Mapping[str, object]) -> str | None:
+    """The user config's ``default``, if it names one."""
+    value = data.get("default")
+    return value if isinstance(value, str) else None
+
+
+def select_profile(data: Mapping[str, object], name: str) -> Profile:
+    """One profile out of the user config, or ConfigError saying why not.
+
+    ``command`` is the only required key: a profile that cannot say what to run
+    is not a profile, and catching it here beats an ENOENT from the exec.
+    """
+    table = data.get("profile")
+    if not isinstance(table, dict):
+        raise ConfigError("no [profile.*] tables are defined")
+    entry = table.get(name)
+    if not isinstance(entry, dict):
+        known = ", ".join(sorted(key for key in table if isinstance(key, str))) or "none"
+        raise ConfigError(f"unknown profile {name!r}; defined: {known}")
+
+    command = _strings(entry.get("command"))
+    if not command:
+        raise ConfigError(f"profile {name!r} has no 'command' (a non-empty list of strings)")
+
+    replace = entry.get("exec")
+    return Profile(
+        name=name,
+        command=command,
+        share_args=_strings(entry.get("share_args")) or (),
+        share_rw_args=_strings(entry.get("share_rw_args")) or (),
+        env=_str_map(entry.get("env")) or {},
+        replace_process=replace if isinstance(replace, bool) else True,
+    )
+
+
+def substitute(template: Sequence[str], facts: Mapping[str, str], shared: str | None = None) -> list[str]:
+    """Expand placeholders, one element at a time, one pass, closed set.
+
+    Substitution produces argv ELEMENTS and never a string anybody re-parses, so
+    no shell is involved at any point. That matters more here than in most
+    tools: every folder name in this archive contains a space, and plenty carry
+    brackets too.
+
+    An unknown token raises rather than expanding to nothing. The empty
+    expansion is the dangerous failure -- a share argument that silently loses
+    its path does not fail, it just grants something other than what was asked
+    for.
+    """
+    allowed = _FACT_TOKENS if shared is None else _FACT_TOKENS | {"path"}
+    values = dict(facts)
+    if shared is not None:
+        values["path"] = shared
+
+    def expand(match: re.Match[str]) -> str:
+        token = match.group(1)
+        if token not in allowed:
+            # The hint is only true of `path`. Appending it to every unknown
+            # token sent whoever mistyped `{folder}` looking at share arguments.
+            hint = " ({path} is only valid in share arguments)" if token == "path" else ""
+            raise ConfigError(f"unknown placeholder {{{token}}}{hint}")
+        return values[token]
+
+    return [_TOKEN.sub(expand, element) for element in template]
+
+
+def build_argv(
+    profile: Profile,
+    facts: Mapping[str, str],
+    shares: Sequence[str] = (),
+    shares_rw: Sequence[str] = (),
+    extra: Sequence[str] = (),
+) -> list[str]:
+    """The full argv: command, then one expansion of the share args per shared folder.
+
+    Shares expand the template once each rather than appending a joined string,
+    which is what lets the same five keys drive `--with PATH`, `-v PATH:/ro` and
+    whatever the next tool wants, with this module knowing none of them.
+    """
+    argv = substitute(profile.command, facts)
+    for path in shares:
+        if not profile.share_args:
+            raise ConfigError(f"profile {profile.name!r} has no 'share_args', so it cannot take shares")
+        argv.extend(substitute(profile.share_args, facts, path))
+    for path in shares_rw:
+        if not profile.share_rw_args:
+            raise ConfigError(
+                f"profile {profile.name!r} has no 'share_rw_args', so it cannot take writable shares"
+            )
+        argv.extend(substitute(profile.share_rw_args, facts, path))
+    argv.extend(extra)
+    return argv

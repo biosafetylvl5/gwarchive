@@ -31,6 +31,7 @@ LAYER = {
     "paths": 2,
     "tombstone": 2,
     "external": 2,
+    "agentconf": 2,
     "destination": 3,
     "tarball": 3,
     "sync": 4,
