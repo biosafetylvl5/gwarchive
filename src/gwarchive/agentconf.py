@@ -91,6 +91,16 @@ class Access:
     args: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class Resolution:
+    """The three sources settled into one answer. See `resolve`."""
+
+    profile_name: str
+    shares: tuple[str, ...] = ()
+    shares_rw: tuple[str, ...] = ()
+    args: tuple[str, ...] = ()
+
+
 def user_config_path() -> Path:
     """Where the user config lives, honouring ``$XDG_CONFIG_HOME``.
 
@@ -245,6 +255,45 @@ def select_profile(data: Mapping[str, object], name: str) -> Profile:
         share_rw_args=_strings(entry.get("share_rw_args")) or (),
         env=_str_map(entry.get("env")) or {},
         replace_process=replace if isinstance(replace, bool) else True,
+    )
+
+
+def resolve(
+    user: Mapping[str, object],
+    access: Access | None,
+    profile: str | None = None,
+    shares: Sequence[str] = (),
+    shares_rw: Sequence[str] = (),
+    args: Sequence[str] = (),
+) -> Resolution:
+    """Settle user config, folder config and command line into one answer.
+
+    Precedence for the profile is lowest to highest: the user config's
+    ``default``, then the folder's ``profile``, then an explicit override.
+    Whoever is closest to the keyboard wins, and a folder can only redirect to
+    a profile its owner already defined -- `select_profile` is what refuses an
+    invented one.
+
+    Shares CONCATENATE rather than replace, folder first. A folder asking for
+    one more shared path should not silently drop the ones already established,
+    and `--with` on the command line is an addition by its nature: there is no
+    spelling of it that means "and drop the others", which is the right default
+    for a flag that widens access.
+
+    Nothing here resolves a share to a path. These are still whatever was
+    written -- an archive ID, usually -- because selector resolution belongs to
+    the command layer, which owns the archive root this module knows nothing
+    about.
+    """
+    chosen = profile or (access.profile if access else None) or default_profile_name(user)
+    if not chosen:
+        raise ConfigError("no profile given, none set in .access.toml, and no 'default' in agents.toml")
+    folder = access or Access()
+    return Resolution(
+        profile_name=chosen,
+        shares=(*folder.share, *shares),
+        shares_rw=(*folder.share_rw, *shares_rw),
+        args=(*folder.args, *args),
     )
 
 

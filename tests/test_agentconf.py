@@ -327,3 +327,36 @@ def test_build_argv_refuses_shares_a_profile_cannot_express() -> None:
         agentconf.build_argv(profile, FACTS, shares=["/a/P0097"])
     with pytest.raises(ConfigError, match="no 'share_rw_args'"):
         agentconf.build_argv(profile, FACTS, shares_rw=["/a/P0097"])
+
+
+# ---------------------------------------------------------------------------
+# Precedence
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_profile_precedence_is_default_then_folder_then_flag() -> None:
+    """Whoever is closest to the keyboard wins."""
+    user = {"default": "plain"}
+    assert agentconf.resolve(user, None).profile_name == "plain"
+    assert agentconf.resolve(user, Access(profile="sandboxed")).profile_name == "sandboxed"
+    assert agentconf.resolve(user, Access(profile="sandboxed"), "container").profile_name == "container"
+
+
+def test_resolve_needs_a_profile_from_somewhere() -> None:
+    with pytest.raises(ConfigError, match="no profile given"):
+        agentconf.resolve({}, None)
+
+
+def test_resolve_concatenates_shares_folder_first() -> None:
+    """--with widens access; there is no spelling of it that means 'and drop the rest'."""
+    access = Access(profile="s", share=("P0097",), share_rw=("P0033",), args=("--model", "opus"))
+    out = agentconf.resolve({}, access, shares=["M0011"], shares_rw=["P0031"], args=["--thinking", "high"])
+    assert out.shares == ("P0097", "M0011")
+    assert out.shares_rw == ("P0033", "P0031")
+    assert out.args == ("--model", "opus", "--thinking", "high")
+
+
+def test_resolve_leaves_shares_unresolved() -> None:
+    """Selector resolution belongs to the command layer, which knows the archive root."""
+    out = agentconf.resolve({"default": "plain"}, Access(share=("P0097",)))
+    assert out.shares == ("P0097",)
