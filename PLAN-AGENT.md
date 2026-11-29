@@ -3,7 +3,8 @@
 A plan for `gwarchive` to start an agent in a folder from a config file, with no
 knowledge of which agent, sandbox or stack is in use.
 
-Untracked, like `PLAN-GIT.md`. Facts marked **[verified]** were checked
+Tracked on the branch while the work is in flight, like `PLAN-GIT.md`, and
+droppable once it has landed. Facts marked **[verified]** were checked
 against the tree on 2026-11-29.
 
 ---

@@ -232,8 +232,12 @@ def read_access(folder: Path) -> tuple[str, Access | None, str | None]:
     # gap, and a process with write access to the folder -- an agent already
     # running in it -- could sit in the middle of it.
     text = _access_text(path.parent)
-    if text is None:  # pragma: no cover -- is_file() just succeeded
-        return "absent", None, None
+    if text is None:
+        # NOT "absent": is_file() succeeded, so something is there -- the
+        # bytes just do not decode. Reading that as absent made a file of
+        # random bytes silently equivalent to no file at all, while `_load`
+        # called the same case corrupt.
+        return "corrupt", None, None
     try:
         data: dict[str, object] = tomllib.loads(text)
     except ValueError:
@@ -261,7 +265,9 @@ def read_access(folder: Path) -> tuple[str, Access | None, str | None]:
 def default_profile_name(data: Mapping[str, object]) -> str | None:
     """The user config's ``default``, if it names one."""
     value = data.get("default")
-    return value if isinstance(value, str) else None
+    if value is not None and not isinstance(value, str):
+        raise ConfigError("'default' must be a string")
+    return value
 
 
 def select_profile(data: Mapping[str, object], name: str) -> Profile:
@@ -467,17 +473,23 @@ def _access_text(folder: Path) -> str | None:
 
 
 def approval_state(folder: Path, text: str | None, store: Path | None = None) -> str:
-    """``absent`` / ``unapproved`` / ``stale`` / ``ok`` for a folder's config.
+    """``absent`` / ``unapproved`` / ``stale`` / ``revoked`` / ``ok``.
 
     Keyed on the folder's absolute path AND the content digest. The path half
     has a consequence worth knowing: `g mv` moves a folder, so its approval
     does not follow it and the next launch asks again. That is the honest
     reading -- the same config in a different place is a different grant -- but
     it is friction in an archive where renaming is routine.
+
+    ``revoked`` is the case approval-on-change first missed: a config that was
+    approved and has since been DELETED or made unreadable. Reading that as
+    ``absent`` treated it as a blank slate, so removing the file fell back to
+    the user's default profile with no prompt -- a profile the folder never
+    chose and nobody approved for it. Disappearing is a change like any other.
     """
-    if text is None:
-        return "absent"
     record = read_approvals(store).get(str(folder.resolve()))
+    if text is None:
+        return "revoked" if record else "absent"
     if record is None:
         return "unapproved"
     return "ok" if record.get("digest") == digest(text) else "stale"

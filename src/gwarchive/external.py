@@ -4,7 +4,7 @@ One monkeypatchable function per external tool, and `grep -c subprocess` over
 this package equals 1. That is the invariant -- three files would be three
 chances to spawn a process somewhere else.
 
-This is a SEAM module (with `clock` and `tarball`). Callers import the MODULE
+This is a SEAM module (with `clock`, `tarball` and `forge`). Callers import the MODULE
 and write `external.run_rclone(...)`; a from-import binds the real function at
 import time and the test double then has nothing to reach. Calls WITHIN this
 module are exempt and need no change: `rclone_or_die` resolves `run_rclone`
@@ -101,7 +101,8 @@ def run_rclone(
     """The single boundary between g and rclone.
 
     One monkeypatchable function per external tool, so tests can assert args
-    without the binary; ``run_zstd`` and ``run_pokeget`` are the other two.
+    without the binary; ``run_zstd``, ``run_pokeget``, ``run_git`` and
+    ``run_agent`` are the others.
     """
     cmd = ["rclone", *args]
     try:

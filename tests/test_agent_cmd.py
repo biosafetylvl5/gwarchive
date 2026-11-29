@@ -528,3 +528,177 @@ def test_the_offloaded_hint_names_a_command_that_clears_the_status(
     assert result.exit_code == 2
     assert "restore" in result.output
     assert "pull" not in result.output
+
+
+# ---------------------------------------------------------------------------
+# Behaviours a mutation survived: each of these failed to notice the code
+# being wrong, which is the only reason they exist.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("state", ["unsafe-symlink", "unsafe-mode", "corrupt"])
+def test_a_rejectable_config_is_refused_at_the_command(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]], state: str
+) -> None:
+    """Removing `unsafe` or `corrupt` from _ACCESS_REFUSALS used to change nothing.
+
+    With the entry gone the command launched the default profile in silence,
+    which is the opposite of what a refusal is for.
+    """
+    path = folder / ".access.toml"
+    if state == "unsafe-symlink":
+        outside = archive.parent / "elsewhere.toml"
+        outside.write_text('profile = "plain"\n')
+        path.symlink_to(outside)
+    elif state == "unsafe-mode":
+        path.write_text('profile = "plain"\n')
+        path.chmod(0o664)
+    else:
+        path.write_text("profile = [unclosed\n")
+
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 2
+    assert launches == []
+
+
+@pytest.mark.parametrize("mode", [0o020, 0o002])
+def test_each_writable_bit_is_refused_on_its_own(
+    archive: Path, folder: Path, user_config: Path, mode: int
+) -> None:
+    """The only test set mode 0o666, so neither bit was pinned alone."""
+    path = folder / ".access.toml"
+    path.write_text('profile = "plain"\n')
+    path.chmod(0o600 | mode)
+    assert run("agent", "P0001", "--path", archive).exit_code == 2
+
+
+def test_a_deleted_approved_config_is_refused(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """Approval-on-change missed change-to-absent.
+
+    The folder chose a profile, it was approved, and deleting the file fell
+    back to the user's default -- a profile the folder never chose and nobody
+    approved for it, with no prompt.
+    """
+    access(folder, 'profile = "sharing"\n')
+    assert run("agent", "P0001", "--approve", "--path", archive).exit_code == 0
+    (folder / ".access.toml").unlink()
+
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 2
+    assert "gone or unreadable" in result.output
+    assert launches == []
+
+
+def test_an_approved_config_made_unreadable_is_refused(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """Bytes that do not decode are `corrupt`, not `absent`."""
+    access(folder, 'profile = "sharing"\n')
+    assert run("agent", "P0001", "--approve", "--path", archive).exit_code == 0
+    (folder / ".access.toml").write_bytes(b'profile = "\xff\xfe"\n')
+    assert run("agent", "P0001", "--path", archive).exit_code == 2
+    assert launches == []
+
+
+@pytest.mark.parametrize("flag", ["--dry-run", "--json", "--quiet-global"])
+def test_approve_never_writes_without_showing(
+    archive: Path, folder: Path, user_config: Path, flag: str
+) -> None:
+    """Each of these used to record the approval; two of them silently."""
+    access(folder, 'profile = "plain"\n')
+    args = ["agent", "P0001", "--approve", "--path", archive]
+    result = run("--quiet", *args) if flag == "--quiet-global" else run(*args, flag)
+    assert result.exit_code == 2
+    assert run("agent", "P0001", "--json", "--path", archive).exit_code == 2, "it approved anyway"
+
+
+def test_approve_refuses_a_foreign_config(archive: Path, folder: Path, user_config: Path) -> None:
+    """Recording a file that is not ours would copy a stranger's contents into the store."""
+    access(folder, '[server]\nhost = "example.com"\n')
+    assert run("agent", "P0001", "--approve", "--path", archive).exit_code == 2
+
+
+def test_the_approved_contents_are_shown_before_recording(
+    archive: Path, folder: Path, user_config: Path
+) -> None:
+    """Deleting _print_config from the approve path used to change nothing."""
+    access(folder, 'profile = "plain"\nshare = ["P0002"]\n')
+    out = run("agent", "P0001", "--approve", "--path", archive).output
+    assert 'share = ["P0002"]' in out
+
+
+def test_a_stale_refusal_names_what_changed(archive: Path, folder: Path, user_config: Path) -> None:
+    """The old assertion was the word "changed", which a diff-free message also passes."""
+    access(folder, 'profile = "plain"\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+    access(folder, 'profile = "sharing"\n')
+    out = run("agent", "P0001", "--path", archive).output
+    assert '-profile = "plain"' in out
+    assert '+profile = "sharing"' in out
+
+
+def test_writable_shares_are_resolved_too(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """share_rw reaching argv unresolved survived -- the same bug class as share."""
+    run("create", "P", "Beta", "--path", archive)
+    beta = archive / "Project" / "P0002 Beta"
+    access(folder, 'profile = "sharing"\nshare_rw = ["P0002"]\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--path", archive)
+    assert str(beta.absolute()) in launches[0]["argv"]
+
+
+def test_a_corrupt_agents_toml_is_refused(archive: Path, folder: Path, user_config: Path) -> None:
+    user_config.write_text("this is not = = toml\n", encoding="utf-8")
+    assert run("agent", "P0001", "--path", archive).exit_code == 2
+
+
+def test_an_offloaded_share_is_refused(archive: Path, folder: Path, user_config: Path) -> None:
+    """An emptied tombstone directory looks like a folder whose contents you deleted."""
+    run("create", "P", "Beta", "--path", archive)
+    beta = archive / "Project" / "P0002 Beta"
+    (beta / ".gwarchive-offload.json").write_text('{"offloaded_at": "2026-01-01T00:00:00"}\n')
+    result = run("agent", "P0001", "--profile", "sharing", "--with", "P0002", "--path", archive)
+    assert result.exit_code == 2
+    assert "offloaded" in result.output
+
+
+def test_a_corrupt_tombstone_is_refused(archive: Path, folder: Path, user_config: Path) -> None:
+    """is_offloaded reads it as NOT offloaded, so the agent launched where sync refuses."""
+    (folder / ".gwarchive-offload.json").write_text("{ not json\n")
+    assert run("agent", "P0001", "--path", archive).exit_code == 2
+
+
+def test_a_numbered_folder_outside_a_category_is_not_a_folder(
+    archive: Path, user_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The category half of the check, which the `Project/scratch` case never reached.
+
+    `scratch` fails on the prefix alone, so dropping the category test changed
+    nothing. A correctly-numbered name under a directory that is not a
+    category exercises the other half.
+    """
+    rogue = archive / ".cache" / "P0001 Thing"
+    rogue.mkdir(parents=True)
+    monkeypatch.chdir(rogue)
+    result = run("agent", "--path", archive)
+    assert result.exit_code == 2
+    assert "not inside an archive folder" in result.output
+
+
+def test_an_unapproved_unreadable_config_is_refused(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """Bytes that do not decode must be `corrupt`, not `absent`.
+
+    With a stored approval either reading refuses, one as `revoked` -- so the
+    approved case cannot tell the two apart. With no approval, `absent` means
+    the file is ignored and the default profile launches silently.
+    """
+    (folder / ".access.toml").write_bytes(b'profile = "\xff\xfe"\n')
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 2
+    assert launches == []

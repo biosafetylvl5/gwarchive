@@ -82,8 +82,17 @@ def test_user_config_states(tmp_path: Path) -> None:
     assert agentconf.default_profile_name(data) == "sandboxed"
 
 
-def test_default_profile_name_is_none_when_unset_or_wrong_type(tmp_path: Path) -> None:
+def test_a_wrongly_typed_default_is_refused(tmp_path: Path) -> None:
+    """The last of the silently-dropped values: it chose the profile."""
     path = write(tmp_path / USER_CONFIG_NAME, "default = 3\n")
+    _, data = agentconf.read_user_config(path)
+    assert data is not None
+    with pytest.raises(ConfigError, match="'default' must be a string"):
+        agentconf.default_profile_name(data)
+
+
+def test_default_profile_name_is_none_when_unset(tmp_path: Path) -> None:
+    path = write(tmp_path / USER_CONFIG_NAME, '[profile.p]\ncommand = ["x"]\n')
     _, data = agentconf.read_user_config(path)
     assert data is not None
     assert agentconf.default_profile_name(data) is None

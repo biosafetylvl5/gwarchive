@@ -1,0 +1,37 @@
+enhancement:
+  - title: "`g agent` starts a configured agent in a folder"
+    description: |
+      `g agent P0104` resolves a folder, reads configuration, and launches a
+      program in it. It knows nothing about any particular agent: a profile in
+      `~/.config/gwarchive/agents.toml` is an argv template, so the same keys
+      drive a sandbox wrapper, a container, or something not written yet.
+
+      A folder may carry its own `.access.toml` naming the profile to use and
+      other folders to share, and `--with P0097` adds one for a single run.
+      That file travels with the folder on push and pull, so it is deliberately
+      outside the `.gwarchive-*` namespace.
+
+      A folder cannot say what RUNS. `command`, `env` and the share templates
+      are read only from your own config; a folder may choose among profiles
+      you already trust, and must be approved before it takes effect --
+      `--show` prints it, `--approve` records it, and any later change,
+      including deletion, asks again. `--json` and `--dry-run` resolve without
+      launching.
+    files:
+      added:
+        - src/gwarchive/agentconf.py
+        - src/gwarchive/commands/agent.py
+  - title: "`push` no longer lets a repository choose what runs"
+    description: |
+      A repository's own `.git/config` could name commands that git executes
+      during `push`, including `--dry-run`: a clean filter ran a shell command
+      of the repository's choosing while pre-flight read its status. Filter
+      drivers the repository defines are now disarmed, a repository-local
+      `core.sshCommand` no longer counts as your own ssh, and credential
+      helpers and the `ext::` transport are refused outright.
+  - title: "A tampered tombstone can no longer write outside the archive"
+    description: |
+      `.gwarchive-offload.json` records the name of the archived object, and
+      that name was used to build paths without being checked. An absolute or
+      traversing name made `pull` write, and `push --keep` delete, outside the
+      archive. A recorded name must now be a plain filename.
