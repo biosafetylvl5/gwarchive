@@ -17,9 +17,10 @@ import shlex
 import shutil
 from pathlib import Path
 
+import typer
 from rich.text import Text
 
-from gwarchive import agentconf
+from gwarchive import agentconf, external
 from gwarchive.agentconf import ACCESS_NAME, USER_CONFIG_NAME, ConfigError
 from gwarchive.naming import folder_prefix
 from gwarchive.options import (
@@ -214,7 +215,16 @@ def agent(
         )
         return
 
-    _report(folder, chosen.name, argv, environment, state, approval, not (show or dry_run), show)
+    launching = not (show or dry_run)
+    _report(folder, chosen.name, argv, environment, state, approval, launching, show)
+    if not launching:
+        return
+
+    # The last thing this process does. Every refusal above had to come first,
+    # because by default this replaces the process and nothing below it runs:
+    # with `exec`, the typer.Exit is unreachable, and it is only reached by a
+    # profile that set `exec = false`, which wants its exit code honoured.
+    raise typer.Exit(external.run_agent(argv, environment, folder, chosen.replace_process))
 
 
 def _report(

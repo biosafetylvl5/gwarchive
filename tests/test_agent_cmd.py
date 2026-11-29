@@ -6,11 +6,14 @@ these are the checks that must all pass before it can.
 """
 
 import json
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 from conftest import run
+
+from gwarchive import external
 
 
 @pytest.fixture
@@ -224,3 +227,114 @@ def test_argv_is_shown_quoted_so_spaces_are_unambiguous(
     )
     shown = run("agent", "P0001", "--show", "--path", archive)
     assert "'P0001 Alpha'" in shown.output
+
+
+# ---------------------------------------------------------------------------
+# Launching
+#
+# Through the seam, never for real: external.run_agent is patched, so the
+# suite asserts what would have been started without starting it.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def launches(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Record what run_agent was asked to start, and return 0 as a exec-less run would."""
+    calls: list[dict[str, Any]] = []
+
+    def _fake(
+        argv: Sequence[str],
+        env: Mapping[str, str] | None = None,
+        cwd: Path | None = None,
+        replace_process: bool = True,
+    ) -> int:
+        calls.append({"argv": list(argv), "env": dict(env or {}), "cwd": cwd, "replace": replace_process})
+        return 0
+
+    monkeypatch.setattr(external, "run_agent", _fake)
+    return calls
+
+
+def test_a_plain_invocation_launches(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 0
+    assert len(launches) == 1
+    assert launches[0]["argv"] == ["echo"]
+    assert launches[0]["cwd"] == folder
+    assert launches[0]["replace"] is True
+
+
+def test_the_agent_starts_in_the_folder(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """Not merely told about it: the folder is the working directory."""
+    run("agent", "P0001", "--path", archive)
+    assert launches[0]["cwd"] == folder
+
+
+def test_env_reaches_the_agent_expanded(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    access(folder, 'profile = "sharing"\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--path", archive)
+    assert launches[0]["env"] == {"PROJECT": "P0001"}
+
+
+def test_exec_false_is_honoured(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    user_config.write_text(
+        'default = "quiet"\n\n[profile.quiet]\ncommand = ["echo"]\nexec = false\n', encoding="utf-8"
+    )
+    run("agent", "P0001", "--path", archive)
+    assert launches[0]["replace"] is False
+
+
+def test_the_exit_code_is_the_agents(
+    archive: Path, folder: Path, user_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A profile that does not exec wants its status honoured, not swallowed."""
+    monkeypatch.setattr(external, "run_agent", lambda *a, **k: 3)
+    assert run("agent", "P0001", "--path", archive).exit_code == 3
+
+
+@pytest.mark.parametrize("flag", ["--show", "--dry-run", "--json"])
+def test_the_resolve_only_flags_never_launch(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]], flag: str
+) -> None:
+    """--json especially: an agent would write over the JSON the moment it started."""
+    assert run("agent", "P0001", flag, "--path", archive).exit_code == 0
+    assert launches == []
+
+
+@pytest.mark.parametrize(
+    ("setup", "args"),
+    [
+        ("unapproved", ()),
+        ("offloaded", ()),
+        ("forbidden", ()),
+        ("ok", ("--profile", "nope")),
+        ("ok", ("--with", "P9999")),
+    ],
+)
+def test_nothing_launches_when_pre_flight_refuses(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    launches: list[dict[str, Any]],
+    setup: str,
+    args: tuple[str, ...],
+) -> None:
+    """The whole point of the ordering: a refusal must reach no further than a message."""
+    if setup == "unapproved":
+        access(folder, 'profile = "plain"\n')
+    elif setup == "offloaded":
+        (folder / ".gwarchive-offload.json").write_text('{"offloaded_at": "2026-01-01T00:00:00"}\n')
+    elif setup == "forbidden":
+        access(folder, 'profile = "plain"\ncommand = ["/bin/sh"]\n')
+    result = run("agent", "P0001", *args, "--path", archive)
+    assert result.exit_code == 2
+    assert launches == []
