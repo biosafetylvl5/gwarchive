@@ -215,6 +215,19 @@ without it, deleting the file was the one edit needing no approval. The store
 lives outside the archive, or it would be writable by what it constrains and
 would sync.
 
+**A record is pruned only when its FOLDER is gone, never when its config is.**
+The store is keyed by absolute path, so a deleted folder and the old name of a
+moved one leave records behind; `agentconf.prune(root)` drops those and
+`agentconf.forget(folder)` drops one on request. "No `.access.toml`" is not a
+reason, twice over: an offloaded folder has had its config removed and
+`g pull` brings it back, and a record without a config is `revoked` — drop
+the record and the refusal becomes `absent`, which launches. `prune` also
+refuses a root that is missing or EMPTY, because an unmounted archive looks
+like one whose every folder was deleted. Neither may run on the launch path:
+both clear the record that was about to refuse. `list_approvals` classifies
+each record (`live` / `offloaded` / `revoked` / `gone` / `unknown`) and only
+`gone` is prunable. No command calls these yet.
+
 **`.access.toml` is opened once, and everything is asked of that descriptor**
 (`_read_access_file`): `O_NOFOLLOW` refuses a symlink in the open itself,
 `fstat` supplies the type and the mode, and the text is read from the same

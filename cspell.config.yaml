@@ -166,6 +166,7 @@ words:
   - monkeypatch
   - monkeypatchable
   - monkeypatched
+  - mountpoint
   - mstr
   - mtimes
   - nektos

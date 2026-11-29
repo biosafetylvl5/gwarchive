@@ -5,7 +5,9 @@ folder an agent can write to and travels between machines, so the cases that
 matter most are the ones where a folder asks for more than it may have.
 """
 
+import json
 import os
+import shutil
 import signal
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -13,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from gwarchive import agentconf, clock
+from gwarchive import agentconf, clock, tombstone
 from gwarchive.agentconf import (
     ACCESS_NAME,
     DECLARATIVE_KEYS,
@@ -720,3 +722,319 @@ def test_approval_timestamp_comes_through_the_clock_seam(
     write(folder / ACCESS_NAME, 'profile = "sandboxed"\n')
     agentconf.approve(folder, body(folder), store)
     assert agentconf.read_approvals(store)[str(folder.resolve())]["approved_at"] == "2026-11-29T00:00:00"
+
+
+# ---------------------------------------------------------------------------
+# Pruning
+#
+# The tests that matter here are the ones about what is NOT dropped. Dropping
+# a record is easy; the two ways to do it wrongly both turn a refusal into a
+# launch, or throw away an approval that a `g pull` was about to need.
+# ---------------------------------------------------------------------------
+
+CONFIG = 'profile = "sandboxed"\n'
+
+
+def approved(folder: Path, store: Path) -> Path:
+    """A folder with a config, approved."""
+    folder.mkdir(parents=True)
+    write(folder / ACCESS_NAME, CONFIG)
+    agentconf.approve(folder, CONFIG, store)
+    return folder
+
+
+def status_of(folder: Path, store: Path) -> str:
+    (found,) = [item for item in agentconf.list_approvals(store) if item.folder == folder.resolve()]
+    return found.status
+
+
+def offload(folder: Path) -> None:
+    """What `g offload` leaves: the folder, a tombstone, and none of its contents."""
+    (folder / ACCESS_NAME).unlink()
+    tombstone.write_tombstone(folder, {"offloaded_at": "2026-11-29T00:00:00"})
+
+
+def test_forget_drops_that_folder_and_no_other(tmp_path: Path) -> None:
+    store = tmp_path / "store.json"
+    first = approved(tmp_path / "arc" / "Project" / "P0001 Alpha", store)
+    second = approved(tmp_path / "arc" / "Project" / "P0002 Beta", store)
+
+    assert agentconf.forget(first, store) is True
+    assert agentconf.approval_state(first, CONFIG, store) == "unapproved"
+    assert agentconf.approval_state(second, CONFIG, store) == "ok"
+    assert list(agentconf.read_approvals(store)) == [str(second.resolve())]
+    assert store.stat().st_mode & 0o777 == 0o600
+
+
+def test_forget_resolves_the_folder_the_way_approve_did(tmp_path: Path) -> None:
+    """Approved by one spelling of the path, forgotten by another."""
+    store = tmp_path / "store.json"
+    folder = approved(tmp_path / "arc" / "Project" / "P0001 Alpha", store)
+    (tmp_path / "alias").symlink_to(tmp_path / "arc")
+
+    assert agentconf.forget(tmp_path / "alias" / "Project" / "P0001 Alpha", store) is True
+    assert agentconf.approval_state(folder, CONFIG, store) == "unapproved"
+
+
+def test_forget_with_nothing_to_forget_writes_nothing(tmp_path: Path) -> None:
+    """Asking about a folder must not create a store, nor rewrite one."""
+    store = tmp_path / "state" / "store.json"
+    assert agentconf.forget(tmp_path / "never-approved", store) is False
+    assert not store.exists()
+    assert not store.parent.exists()
+
+    # Hand-written, so a rewrite through json.dumps(indent=2) would change it.
+    store.parent.mkdir()
+    store.write_text('{"/somewhere/else": {"digest": "sha256:0"}}', encoding="utf-8")
+    assert agentconf.forget(tmp_path / "never-approved", store) is False
+    assert store.read_text(encoding="utf-8") == '{"/somewhere/else": {"digest": "sha256:0"}}'
+
+
+def test_forget_is_the_way_out_of_revoked(tmp_path: Path) -> None:
+    """A deleted config refuses until a human says the deletion was meant."""
+    store = tmp_path / "store.json"
+    folder = approved(tmp_path / "arc" / "Project" / "P0001 Alpha", store)
+    (folder / ACCESS_NAME).unlink()
+    assert agentconf.approval_state(folder, None, store) == "revoked"
+
+    assert agentconf.forget(folder, store) is True
+    assert agentconf.approval_state(folder, None, store) == "absent"
+
+
+def test_forget_clears_the_record_a_move_strands(tmp_path: Path) -> None:
+    """Keyed by absolute path, so `g mv` leaves the old entry matching nothing, for good."""
+    store = tmp_path / "store.json"
+    old = approved(tmp_path / "arc" / "Project" / "P0001 Alpha", store)
+    new = old.with_name("P0001 Renamed")
+    old.rename(new)
+
+    assert agentconf.forget(old, store) is True
+    assert agentconf.read_approvals(store) == {}
+    assert agentconf.forget(old, store) is False
+
+
+def test_forget_removes_a_key_whose_path_no_longer_resolves_to_itself(tmp_path: Path) -> None:
+    """A parent became a symlink since approval; the listed key must still be removable."""
+    store = tmp_path / "store.json"
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    key = str(tmp_path / "link" / "P0001 Alpha")
+    store.write_text(json.dumps({key: {"digest": "sha256:0"}}), encoding="utf-8")
+    assert Path(key).resolve() != Path(key)
+
+    (listed,) = agentconf.list_approvals(store)
+    # A record with no timestamp -- hand-edited, or from a store this tolerant
+    # reader had to filter -- lists with an empty one rather than a KeyError.
+    assert listed.approved_at == ""
+    assert agentconf.forget(listed.folder, store) is True
+    assert agentconf.read_approvals(store) == {}
+
+
+def test_prune_drops_deleted_and_renamed_folders_and_keeps_the_live_one(tmp_path: Path) -> None:
+    store, root = tmp_path / "store.json", tmp_path / "arc"
+    deleted = approved(root / "Project" / "P0001 Deleted", store)
+    renamed = approved(root / "Project" / "P0002 Old Name", store)
+    live = approved(root / "Project" / "P0003 Live", store)
+    shutil.rmtree(deleted)
+    renamed.rename(renamed.with_name("P0002 New Name"))
+
+    dropped = agentconf.prune(root, store)
+
+    assert [(item.folder, item.status) for item in dropped] == [
+        (deleted.resolve(), "gone"),
+        (renamed.resolve(), "gone"),
+    ]
+    assert list(agentconf.read_approvals(store)) == [str(live.resolve())]
+    assert agentconf.approval_state(live, CONFIG, store) == "ok"
+    assert store.stat().st_mode & 0o777 == 0o600
+
+
+def test_prune_keeps_an_offloaded_folder_so_its_approval_survives_the_round_trip(tmp_path: Path) -> None:
+    """The folder exists and its config does not -- because `g offload` removed it.
+
+    `g pull` puts the same bytes back, and the approval has to be waiting.
+    Pruned, a folder approved last month would ask again after a round trip
+    that changed nothing.
+    """
+    store, root = tmp_path / "store.json", tmp_path / "arc"
+    folder = approved(root / "Project" / "P0001 Alpha", store)
+    offload(folder)
+    assert status_of(folder, store) == "offloaded"
+
+    assert agentconf.prune(root, store) == []
+
+    write(folder / ACCESS_NAME, CONFIG)  # the pull
+    assert agentconf.approval_state(folder, CONFIG, store) == "ok"
+
+
+def test_prune_does_not_turn_revoked_into_absent(tmp_path: Path) -> None:
+    """The dangerous one: a record with no config is a REFUSAL, and pruning it is a launch.
+
+    Deleting an approved config must keep refusing. If prune dropped the
+    record for want of a config, deleting the file and waiting for a prune
+    would be the edit that needs no approval -- on the default profile, which
+    the folder never chose.
+    """
+    store, root = tmp_path / "store.json", tmp_path / "arc"
+    folder = approved(root / "Project" / "P0001 Alpha", store)
+    (folder / ACCESS_NAME).unlink()
+    assert status_of(folder, store) == "revoked"
+
+    assert agentconf.prune(root, store) == []
+    assert agentconf.approval_state(folder, None, store) == "revoked"
+
+
+def _missing(root: Path) -> None:
+    shutil.rmtree(root)
+
+
+def _empty_mountpoint(root: Path) -> None:
+    shutil.rmtree(root)
+    root.mkdir()
+
+
+def _a_file(root: Path) -> None:
+    shutil.rmtree(root)
+    root.write_text("", encoding="utf-8")
+
+
+@pytest.mark.parametrize("unmount", [_missing, _empty_mountpoint, _a_file])
+def test_prune_drops_nothing_when_the_archive_is_not_there(
+    tmp_path: Path, unmount: Callable[[Path], None]
+) -> None:
+    """An unmounted archive looks, record by record, like one whose every folder was deleted.
+
+    The empty directory is the Linux case: the volume goes and its mountpoint
+    stays behind.
+    """
+    store, root = tmp_path / "store.json", tmp_path / "arc"
+    approved(root / "Project" / "P0001 Alpha", store)
+    approved(root / "Project" / "P0002 Beta", store)
+    before = store.read_bytes()
+    unmount(root)
+
+    assert agentconf.prune(root, store) == []
+    assert store.read_bytes() == before
+    assert len(agentconf.read_approvals(store)) == 2
+
+
+def test_prune_leaves_another_archive_alone(tmp_path: Path) -> None:
+    """Records outside the root belong to an archive this call knows nothing about."""
+    store = tmp_path / "store.json"
+    here = approved(tmp_path / "arc" / "Project" / "P0001 Alpha", store)
+    there = approved(tmp_path / "other" / "Project" / "P0001 Alpha", store)
+    approved(tmp_path / "arc" / "Project" / "P0002 Stays", store)
+    shutil.rmtree(here)
+    shutil.rmtree(tmp_path / "other")
+
+    assert [item.folder for item in agentconf.prune(tmp_path / "arc", store)] == [here.resolve()]
+    assert str(there.resolve()) in agentconf.read_approvals(store)
+
+
+def test_prune_finds_its_records_through_a_symlinked_root(tmp_path: Path) -> None:
+    """Keys are resolved paths, so a root given by another spelling has to be resolved to match."""
+    store, root = tmp_path / "store.json", tmp_path / "arc"
+    gone = approved(root / "Project" / "P0001 Alpha", store)
+    approved(root / "Project" / "P0002 Stays", store)
+    shutil.rmtree(gone)
+    (tmp_path / "alias").symlink_to(root)
+
+    assert [item.folder for item in agentconf.prune(tmp_path / "alias", store)] == [gone.resolve()]
+
+
+def test_prune_dry_run_reports_the_same_list_and_writes_nothing(tmp_path: Path) -> None:
+    store, root = tmp_path / "store.json", tmp_path / "arc"
+    gone = approved(root / "Project" / "P0001 Alpha", store)
+    approved(root / "Project" / "P0002 Stays", store)
+    shutil.rmtree(gone)
+    before = store.read_bytes()
+
+    predicted = agentconf.prune(root, store, dry_run=True)
+    assert [item.folder for item in predicted] == [gone.resolve()]
+    assert store.read_bytes() == before
+
+    assert agentconf.prune(root, store) == predicted
+    assert str(gone.resolve()) not in agentconf.read_approvals(store)
+
+
+def test_prune_with_nothing_to_drop_does_not_rewrite_the_store(tmp_path: Path) -> None:
+    store, root = tmp_path / "store.json", tmp_path / "arc"
+    folder = root / "Project" / "P0001 Alpha"
+    folder.mkdir(parents=True)
+    write(folder / ACCESS_NAME, CONFIG)
+    # Hand-written on one line, so a rewrite through json.dumps(indent=2) shows.
+    compact = json.dumps({str(folder.resolve()): {"digest": agentconf.digest(CONFIG)}})
+    store.write_text(compact, encoding="utf-8")
+
+    assert agentconf.prune(root, store) == []
+    assert store.read_text(encoding="utf-8") == compact
+
+
+@pytest.mark.parametrize("replacement", ["file", "symlink"])
+def test_something_else_standing_where_the_folder_was_is_gone(tmp_path: Path, replacement: str) -> None:
+    """A symlink there is gone too: lookups resolve, so nothing reaches the record through it."""
+    store, root = tmp_path / "store.json", tmp_path / "arc"
+    folder = approved(root / "Project" / "P0001 Alpha", store)
+    elsewhere = approved(root / "Project" / "P0002 Elsewhere", store)
+    recorded = folder.resolve()  # taken now: once it is a symlink, resolving follows it
+    shutil.rmtree(folder)
+    if replacement == "file":
+        folder.write_text("", encoding="utf-8")
+    else:
+        # At a folder that HAS a config: followed, this would read as live.
+        folder.symlink_to(elsewhere)
+
+    assert [item.folder for item in agentconf.prune(root, store)] == [recorded]
+    assert list(agentconf.read_approvals(store)) == [str(elsewhere.resolve())]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may search any directory")
+def test_a_folder_that_cannot_be_examined_is_unknown_and_kept(tmp_path: Path) -> None:
+    """ "Could not look" is not "looked, and it is not there"."""
+    store, root = tmp_path / "store.json", tmp_path / "arc"
+    folder = approved(root / "Locked" / "P0001 Alpha", store)
+    (root / "Locked").chmod(0o000)
+    try:
+        assert status_of(folder, store) == "unknown"
+        assert agentconf.prune(root, store) == []
+    finally:
+        (root / "Locked").chmod(0o700)
+    assert agentconf.approval_state(folder, CONFIG, store) == "ok"
+
+
+def test_a_config_that_is_a_dangling_symlink_still_counts_as_present(tmp_path: Path) -> None:
+    """It is refused at launch as unsafe, which is a different thing from revoked."""
+    store, root = tmp_path / "store.json", tmp_path / "arc"
+    folder = approved(root / "Project" / "P0001 Alpha", store)
+    (folder / ACCESS_NAME).unlink()
+    (folder / ACCESS_NAME).symlink_to("nowhere.toml")
+    assert status_of(folder, store) == "live"
+
+
+def test_list_approvals_is_sorted_and_says_what_became_of_each_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(clock, "now_stamp", lambda: "2026-11-29T00:00:00")
+    store, root = tmp_path / "store.json", tmp_path / "arc"
+    live = approved(root / "Project" / "P0001 Live", store)
+    offloaded = approved(root / "Project" / "P0002 Offloaded", store)
+    revoked = approved(root / "Project" / "P0003 Revoked", store)
+    gone = approved(root / "Project" / "P0004 Gone", store)
+    offload(offloaded)
+    (revoked / ACCESS_NAME).unlink()
+    shutil.rmtree(gone)
+    # Rewritten in reverse, so the order asserted below is the function's own
+    # and not the one `approve` happens to write.
+    records = agentconf.read_approvals(store)
+    store.write_text(json.dumps(dict(reversed(list(records.items())))), encoding="utf-8")
+
+    assert agentconf.list_approvals(store) == [
+        agentconf.Approval(live.resolve(), "live", "2026-11-29T00:00:00"),
+        agentconf.Approval(offloaded.resolve(), "offloaded", "2026-11-29T00:00:00"),
+        agentconf.Approval(revoked.resolve(), "revoked", "2026-11-29T00:00:00"),
+        agentconf.Approval(gone.resolve(), "gone", "2026-11-29T00:00:00"),
+    ]
+
+
+def test_list_approvals_of_no_store_is_empty(tmp_path: Path) -> None:
+    assert agentconf.list_approvals(tmp_path / "store.json") == []

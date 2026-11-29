@@ -54,6 +54,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from gwarchive import clock
+from gwarchive.tombstone import is_offloaded
 
 ACCESS_NAME = ".access.toml"
 """The per-folder file. Travels with the folder; see the module docstring."""
@@ -572,9 +573,7 @@ def approval_diff(folder: Path, text: str | None, store: Path | None = None) -> 
 def approve(folder: Path, text: str | None, store: Path | None = None) -> None:
     """Record the folder's config as read and accepted.
 
-    Written atomically and 0600: a half-written store reads as corrupt, which
-    fails closed and would make every folder ask again, and the file records
-    which folders you work in.
+    The store is rewritten whole; see `_write_approvals` for how.
     """
     if text is None:
         raise ConfigError(f"no {ACCESS_NAME} in {folder}")
@@ -586,6 +585,26 @@ def approve(folder: Path, text: str | None, store: Path | None = None) -> None:
         "approved_at": clock.now_stamp(),
         "content": text,
     }
+    _write_approvals(path, records)
+
+
+def _write_approvals(path: Path, records: Mapping[str, Mapping[str, str]]) -> None:
+    """Replace the store with `records`, atomically and 0600.
+
+    Atomic because a half-written store reads as corrupt, which fails closed
+    and would make every folder ask again. 0600 because the file records which
+    folders you work in, and the full text of what each one asked for.
+
+    One writer for `approve`, `forget` and `prune`: three copies of this would
+    be three places for the mode or the fsync to go missing, and only the copy
+    in `approve` has a test looking at the mode.
+
+    Every caller reads, changes and rewrites the whole mapping, and nothing
+    locks it. Two at once -- an `approve` in one terminal during a `prune` in
+    another -- and the later write wins; the loser's approval is asked for
+    again, or its stale record survives until the next prune. Both are the
+    safe direction, which is why there is no lock.
+    """
     fd, tmp_name = tempfile.mkstemp(prefix=f".{APPROVALS_NAME}.tmp-", dir=path.parent)
     try:
         os.fchmod(fd, 0o600)
@@ -598,3 +617,178 @@ def approve(folder: Path, text: str | None, store: Path | None = None) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp_name)
         raise
+
+
+# ---------------------------------------------------------------------------
+# Pruning
+#
+# Nothing used to remove a record. The store is keyed by absolute path, so
+# every folder that was deleted, and every one `g mv` or `g rename` touched,
+# left its old entry behind for good -- each holding the full text of a config
+# and the name of a folder you once worked in.
+#
+# There are three things one could prune on, and only one of them is safe.
+#
+#   the folder is gone        SAFE. Nothing at that path can be launched, so
+#                             the record constrains nothing. `prune` does this.
+#
+#   the folder has no config  UNSAFE, for two separate reasons.
+#                             (1) An OFFLOADED folder still exists and has had
+#                             its contents removed, `.access.toml` among them.
+#                             `g pull` brings them back byte for byte, and the
+#                             approval should be waiting; dropped, the folder
+#                             you approved last month asks again after a
+#                             round trip that changed nothing.
+#                             (2) A record with no config is `revoked`, and
+#                             that is a REFUSAL (see `approval_state`).
+#                             Dropping the record turns it into `absent`, which
+#                             launches on the default profile with no prompt.
+#                             Pruning on this would be an automatic way to
+#                             undo the one state added to stop exactly that.
+#                             So even the offload exemption does not rescue
+#                             this criterion, and nothing here implements it.
+#
+#   a human says so           SAFE by definition. `forget` does this, and it
+#                             is the only way out of `revoked` that does not
+#                             involve restoring the file.
+#
+# Neither function may be reached from the launch path. `prune` judges a
+# folder by a NAME on disk, and `forget` exists to clear a refusal; either one
+# run automatically before a launch would let whoever can rename a folder, or
+# delete its config, clear the record that was about to refuse them. They are
+# for a command a person types.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Approval:
+    """One stored approval and what has become of its folder. See `list_approvals`."""
+
+    folder: Path
+    status: str
+    approved_at: str
+
+
+def _folder_status(folder: Path) -> str:
+    """``live`` / ``offloaded`` / ``revoked`` / ``gone`` / ``unknown`` for a recorded folder.
+
+    Only ``gone`` is prunable, so every doubtful case lands somewhere else.
+
+    ``gone``       nothing at that path, or something that is not a directory.
+                   `lstat`, not `is_dir()`: a symlink now standing where the
+                   folder was is gone too. Lookups key on the RESOLVED path, so
+                   no launch through that link can ever reach this record.
+    ``unknown``    the path could not be examined -- a parent that may not be
+                   searched, an I/O error. `is_dir()` answers False to all of
+                   those, and "could not look" must never read as "looked, and
+                   it is not there": that is how a permissions hiccup would
+                   empty the store.
+    ``live``       the folder is there and so is a config, of any kind. Whether
+                   it still matches is `approval_state`'s question. `lexists`,
+                   so a symlinked config counts as present -- it is refused at
+                   launch as ``unsafe``, which is not the same as revoked.
+    ``offloaded``  the folder is there, the config is not, and a tombstone
+                   says why. Its contents are on the remote.
+    ``revoked``    the folder is there, the config is not, and nothing explains
+                   it. A corrupt tombstone lands here, because `is_offloaded`
+                   reads one as not offloaded; that is fine, since neither
+                   status is prunable.
+    """
+    try:
+        mode = os.lstat(folder).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return "gone"
+    except OSError:
+        return "unknown"
+    if not stat.S_ISDIR(mode):
+        return "gone"
+    if os.path.lexists(folder / ACCESS_NAME):
+        return "live"
+    return "offloaded" if is_offloaded(folder) else "revoked"
+
+
+def list_approvals(store: Path | None = None) -> list[Approval]:
+    """Every stored approval with its folder's status, sorted by path.
+
+    What a listing command needs, and what `prune` decides from -- one
+    classification, so a dry run and a listing cannot disagree with the real
+    thing about which records are stale.
+    """
+    return [
+        Approval(
+            folder=Path(key), status=_folder_status(Path(key)), approved_at=record.get("approved_at", "")
+        )
+        for key, record in sorted(read_approvals(store).items())
+    ]
+
+
+def forget(folder: Path, store: Path | None = None) -> bool:
+    """Drop one folder's approval. True if there was one.
+
+    The explicit half of pruning, and deliberately unconditional: it does not
+    ask whether the folder exists, is offloaded or still has a config. A human
+    asked. That makes it the way out of ``revoked`` -- "yes, I deleted that
+    config on purpose" -- and the thing `g mv` should call on the OLD path,
+    since the same config in a different place is a different grant and the
+    old record will never match anything again.
+
+    Matches the resolved path, which is what `approve` wrote, and also the
+    path exactly as given. The second is for a record whose path no longer
+    resolves to itself -- a parent has since become a symlink -- so that a key
+    taken from `list_approvals` can always be removed. Stored keys are
+    absolute, so a relative argument can only ever match by resolving.
+
+    When there is nothing to forget the store is not written, and so not
+    created either: asking about a folder must not leave a file behind.
+    """
+    path = store if store is not None else approvals_path()
+    records = read_approvals(path)
+    keys = {str(folder.resolve()), str(folder)} & records.keys()
+    if not keys:
+        return False
+    for key in keys:
+        del records[key]
+    _write_approvals(path, records)
+    return True
+
+
+def prune(root: Path, store: Path | None = None, dry_run: bool = False) -> list[Approval]:
+    """Drop every approval under `root` whose folder is gone. Returns what was dropped.
+
+    `root` is the archive root, and it is REQUIRED rather than defaulted
+    because it is the safety check. An archive on a volume that is not mounted
+    looks, record by record, exactly like an archive whose every folder was
+    deleted. So:
+
+    - a root that is missing, is not a directory, or is EMPTY prunes nothing.
+      Empty matters as much as missing: on Linux an unmounted volume leaves
+      its mountpoint behind as an empty directory, which a bare `is_dir()`
+      would wave through.
+    - records outside `root` are left alone. They belong to some other
+      archive, which this call was told nothing about and which may be the one
+      that is unmounted.
+
+    Being wrong here fails closed -- a pruned folder asks for approval again --
+    but it also throws away the approved text, and with it the diff that says
+    what changed since. That is worth one `iterdir`.
+
+    Only ``gone`` is dropped; see the comment above for why a missing config is
+    not enough. A dry run returns the same list and writes nothing, and so
+    does a run with nothing to drop: the store is not rewritten for the sake
+    of it.
+    """
+    try:
+        base = root.resolve(strict=True)
+        mounted = base.is_dir() and any(base.iterdir())
+    except OSError:
+        return []
+    if not mounted:
+        return []
+    path = store if store is not None else approvals_path()
+    dropped = [
+        item for item in list_approvals(path) if item.status == "gone" and item.folder.is_relative_to(base)
+    ]
+    if dropped and not dry_run:
+        gone = {str(item.folder) for item in dropped}
+        _write_approvals(path, {key: value for key, value in read_approvals(path).items() if key not in gone})
+    return dropped
