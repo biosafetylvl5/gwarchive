@@ -32,12 +32,19 @@ likewise not ours, so it is ignored; it grants nothing precisely because nothing
 reads it.
 """
 
+import contextlib
+import difflib
+import hashlib
+import json
 import os
 import re
+import tempfile
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from gwarchive import clock
 
 ACCESS_NAME = ".access.toml"
 """The per-folder file. Travels with the folder; see the module docstring."""
@@ -353,3 +360,145 @@ def build_argv(
         argv.extend(substitute(profile.share_rw_args, facts, path))
     argv.extend(extra)
     return argv
+
+
+# ---------------------------------------------------------------------------
+# Approvals
+#
+# `.access.toml` travels with its folder, so a file read here may have been
+# written on another machine, restored from a backup, or pushed by someone
+# else. The capability split bounds what it can ask for; approvals are what
+# make the remaining asks -- which folders to show an agent -- something a
+# human saw once.
+#
+# The store lives OUTSIDE the archive for two reasons, either of which would
+# be enough: inside, it would be writable by the agents it constrains, and it
+# would sync to the remote, so approving on one machine would silently approve
+# everywhere.
+# ---------------------------------------------------------------------------
+
+APPROVALS_NAME = "agent-approvals.json"
+"""Under ``$XDG_STATE_HOME/gwarchive`` or ``~/.local/state/gwarchive``."""
+
+
+def approvals_path() -> Path:
+    """Where approvals are recorded. Read from the environment on every call."""
+    xdg = os.environ.get("XDG_STATE_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".local" / "state"
+    return base / "gwarchive" / APPROVALS_NAME
+
+
+def digest(text: str) -> str:
+    """The content fingerprint an approval is keyed on."""
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def read_approvals(store: Path | None = None) -> dict[str, dict[str, str]]:
+    """Every recorded approval, or an empty mapping.
+
+    Tolerant like the tombstone readers, and for the same reason: a corrupt
+    store must not crash every launch. It reads as "nothing is approved", which
+    fails CLOSED -- the next launch asks for approval again rather than
+    accepting a file nobody vouched for.
+    """
+    path = store if store is not None else approvals_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        key: {k: v for k, v in value.items() if isinstance(k, str) and isinstance(v, str)}
+        for key, value in data.items()
+        if isinstance(key, str) and isinstance(value, dict)
+    }
+
+
+def _access_text(folder: Path) -> str | None:
+    """The folder config's raw bytes as text, or None if unreadable.
+
+    Raw text, not the parsed table: a comment is content a human should be
+    shown again if it changes, and hashing the parse would call a rewritten
+    comment identical.
+    """
+    path = folder / ACCESS_NAME
+    if not path.is_file():
+        return None
+    try:
+        return path.read_text(encoding="utf-8")
+    except (ValueError, OSError):
+        return None
+
+
+def approval_state(folder: Path, store: Path | None = None) -> str:
+    """``absent`` / ``unapproved`` / ``stale`` / ``ok`` for a folder's config.
+
+    Keyed on the folder's absolute path AND the content digest. The path half
+    has a consequence worth knowing: `g mv` moves a folder, so its approval
+    does not follow it and the next launch asks again. That is the honest
+    reading -- the same config in a different place is a different grant -- but
+    it is friction in an archive where renaming is routine.
+    """
+    text = _access_text(folder)
+    if text is None:
+        return "absent"
+    record = read_approvals(store).get(str(folder.resolve()))
+    if record is None:
+        return "unapproved"
+    return "ok" if record.get("digest") == digest(text) else "stale"
+
+
+def approval_diff(folder: Path, store: Path | None = None) -> list[str]:
+    """What changed since approval, as unified diff lines. Empty if nothing did.
+
+    This is why the store keeps the approved CONTENT and not only its digest. A
+    refusal that says merely "it changed" sends you off to diff it by hand, and
+    the one job approvals have is that a human reads the thing.
+    """
+    text = _access_text(folder)
+    if text is None:
+        return []
+    record = read_approvals(store).get(str(folder.resolve())) or {}
+    return list(
+        difflib.unified_diff(
+            record.get("content", "").splitlines(keepends=True),
+            text.splitlines(keepends=True),
+            fromfile=f"{ACCESS_NAME} (approved)",
+            tofile=f"{ACCESS_NAME} (now)",
+        )
+    )
+
+
+def approve(folder: Path, store: Path | None = None) -> None:
+    """Record the folder's config as read and accepted.
+
+    Written atomically and 0600: a half-written store reads as corrupt, which
+    fails closed and would make every folder ask again, and the file records
+    which folders you work in.
+    """
+    text = _access_text(folder)
+    if text is None:
+        raise ConfigError(f"no {ACCESS_NAME} in {folder}")
+    path = store if store is not None else approvals_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    records = read_approvals(path)
+    records[str(folder.resolve())] = {
+        "digest": digest(text),
+        "approved_at": clock.now_stamp(),
+        "content": text,
+    }
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{APPROVALS_NAME}.tmp-", dir=path.parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(records, indent=2, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from gwarchive import agentconf
+from gwarchive import agentconf, clock
 from gwarchive.agentconf import (
     ACCESS_NAME,
     DECLARATIVE_KEYS,
@@ -360,3 +360,130 @@ def test_resolve_leaves_shares_unresolved() -> None:
     """Selector resolution belongs to the command layer, which knows the archive root."""
     out = agentconf.resolve({"default": "plain"}, Access(share=("P0097",)))
     assert out.shares == ("P0097",)
+
+
+# ---------------------------------------------------------------------------
+# Approvals
+#
+# `.access.toml` travels, so a file read here may have been written elsewhere.
+# These are the tests that decide whether that is safe.
+# ---------------------------------------------------------------------------
+
+
+def test_approvals_path_honours_xdg_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    assert agentconf.approvals_path() == tmp_path / "state" / "gwarchive" / "agent-approvals.json"
+
+
+def test_approvals_path_falls_back(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+    expected = tmp_path / ".local" / "state" / "gwarchive" / "agent-approvals.json"
+    assert agentconf.approvals_path() == expected
+
+
+def test_approval_lifecycle(tmp_path: Path) -> None:
+    """absent -> unapproved -> ok -> stale, which is the whole state machine."""
+    folder, store = tmp_path / "P0104 Thing", tmp_path / "store.json"
+    folder.mkdir()
+    assert agentconf.approval_state(folder, store) == "absent"
+
+    write(folder / ACCESS_NAME, 'profile = "sandboxed"\n')
+    assert agentconf.approval_state(folder, store) == "unapproved"
+
+    agentconf.approve(folder, store)
+    assert agentconf.approval_state(folder, store) == "ok"
+
+    write(folder / ACCESS_NAME, 'profile = "sandboxed"\nshare = ["P0097"]\n')
+    assert agentconf.approval_state(folder, store) == "stale"
+
+
+def test_approval_notices_a_comment_only_change(tmp_path: Path) -> None:
+    """Raw text, not the parse: a rewritten comment is content a human should see again."""
+    folder, store = tmp_path / "f", tmp_path / "store.json"
+    folder.mkdir()
+    write(folder / ACCESS_NAME, 'profile = "sandboxed"\n')
+    agentconf.approve(folder, store)
+    write(folder / ACCESS_NAME, '# harmless?\nprofile = "sandboxed"\n')
+    assert agentconf.approval_state(folder, store) == "stale"
+
+
+def test_approval_diff_names_what_changed(tmp_path: Path) -> None:
+    """A refusal saying only 'it changed' sends you off to diff it by hand."""
+    folder, store = tmp_path / "f", tmp_path / "store.json"
+    folder.mkdir()
+    write(folder / ACCESS_NAME, 'profile = "sandboxed"\n')
+    agentconf.approve(folder, store)
+    assert agentconf.approval_diff(folder, store) == []
+
+    write(folder / ACCESS_NAME, 'profile = "sandboxed"\nshare = ["P0001"]\n')
+    diff = "".join(agentconf.approval_diff(folder, store))
+    assert '+share = ["P0001"]' in diff
+    assert "(approved)" in diff and "(now)" in diff
+
+
+def test_a_corrupt_store_fails_closed(tmp_path: Path) -> None:
+    """Unreadable approvals must mean 'nothing is approved', never 'everything is'."""
+    folder, store = tmp_path / "f", tmp_path / "store.json"
+    folder.mkdir()
+    write(folder / ACCESS_NAME, 'profile = "sandboxed"\n')
+    agentconf.approve(folder, store)
+    store.write_text("{ not json", encoding="utf-8")
+    assert agentconf.read_approvals(store) == {}
+    assert agentconf.approval_state(folder, store) == "unapproved"
+
+
+def test_store_is_private_and_keyed_by_absolute_path(tmp_path: Path) -> None:
+    folder, store = tmp_path / "f", tmp_path / "store.json"
+    folder.mkdir()
+    write(folder / ACCESS_NAME, 'profile = "sandboxed"\n')
+    agentconf.approve(folder, store)
+    assert store.stat().st_mode & 0o777 == 0o600
+    records = agentconf.read_approvals(store)
+    assert str(folder.resolve()) in records
+    assert records[str(folder.resolve())]["digest"].startswith("sha256:")
+
+
+def test_approving_one_folder_does_not_approve_another_with_identical_content(tmp_path: Path) -> None:
+    """Keyed on path as well as digest: the same config elsewhere is a different grant."""
+    store = tmp_path / "store.json"
+    first, second = tmp_path / "one", tmp_path / "two"
+    for folder in (first, second):
+        folder.mkdir()
+        write(folder / ACCESS_NAME, 'profile = "sandboxed"\n')
+    agentconf.approve(first, store)
+    assert agentconf.approval_state(first, store) == "ok"
+    assert agentconf.approval_state(second, store) == "unapproved"
+
+
+def test_approve_refuses_a_folder_with_no_config(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="no .access.toml"):
+        agentconf.approve(tmp_path, tmp_path / "store.json")
+
+
+def test_approve_keeps_other_records(tmp_path: Path) -> None:
+    store = tmp_path / "store.json"
+    first, second = tmp_path / "one", tmp_path / "two"
+    for folder in (first, second):
+        folder.mkdir()
+        write(folder / ACCESS_NAME, 'profile = "sandboxed"\n')
+    agentconf.approve(first, store)
+    agentconf.approve(second, store)
+    assert len(agentconf.read_approvals(store)) == 2
+
+
+def test_digest_is_content_addressed() -> None:
+    assert agentconf.digest("a") == agentconf.digest("a")
+    assert agentconf.digest("a") != agentconf.digest("b")
+
+
+def test_approval_timestamp_comes_through_the_clock_seam(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Proves the call is `clock.now_stamp()`; a from-import would bind the real one."""
+    monkeypatch.setattr(clock, "now_stamp", lambda: "2026-11-29T00:00:00")
+    folder, store = tmp_path / "f", tmp_path / "store.json"
+    folder.mkdir()
+    write(folder / ACCESS_NAME, 'profile = "sandboxed"\n')
+    agentconf.approve(folder, store)
+    assert agentconf.read_approvals(store)[str(folder.resolve())]["approved_at"] == "2026-11-29T00:00:00"
