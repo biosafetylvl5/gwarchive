@@ -601,6 +601,48 @@ def test_dry_run_writes_nothing_and_reports_the_same_shape(
     assert set(repos_of(dry)[0]) == set(repos_of(real)[0])
 
 
+def test_offload_dry_run_creates_nothing_on_the_server_and_writes_nothing_locally(
+    archive: Path, alpha: Path, server: Server, remote: Path, gzip_codec: None
+) -> None:
+    """The offload half of the test above, which a review found missing.
+
+    `push` and `offload` stay separate commands on purpose, so each has its
+    own `None if dry_run else git_step(...)`, and the test above reaches only
+    push's. Dropping the guard from offload's left the whole suite green while
+    `offload --dry-run` created the repository on the server, pushed to it,
+    stored the name in .git/config and wrote a tombstone.
+
+    The repository is new and dirty, and the run takes --wip, so that every
+    write `gitrepo.apply` knows how to make is on offer: the API's create, the
+    push, the stored name, and the wip commit's objects.
+    """
+    tool = alpha / "src" / "tool"
+    (tool / "README").write_text("dirty\n")
+    before = _git_state(tool)
+    objects = git(tool, "count-objects", "-v")
+    res = run("offload", "P1", "--remote", remote, "--dry-run", "--wip", "--json", "--path", archive)
+    assert res.exit_code == 0, res.stderr
+    (dry,) = json.loads(res.stdout)
+    # GETs are pre-flight, and expected: the dry run still asks the server.
+    assert [c for c in server.calls if c[0] == "GET"]
+    assert server.writes() == []
+    assert not server.root.exists(), "a dry run left a repository on the server"
+    assert _git_state(tool) == before
+    assert git(tool, "count-objects", "-v") == objects
+    assert not (alpha / ".gwarchive-offload.json").exists()
+    assert (tool / "README").read_text() == "dirty\n"
+    # It still says what the real run will do, in the real run's shape.
+    (planned,) = repos_of(dry)
+    assert planned["created"] is True and planned["wip"]
+    assert dry["offloaded"] is False
+    res = run("offload", "P1", "--remote", remote, "--yes", "--wip", "--json", "--path", archive)
+    assert res.exit_code == 0, res.stderr
+    (real,) = json.loads(res.stdout)
+    assert set(dry) == set(real)
+    assert set(planned) == set(repos_of(real)[0])
+    assert server.writes()
+
+
 def test_dry_run_no_git_makes_no_call(
     archive: Path, alpha: Path, server: Server, remote: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1129,6 +1171,58 @@ def test_a_stored_name_from_another_prefix_refuses_only_that_repository(
     assert "p0001--src--tool" in server.repos and "p0009--other" not in server.repos
 
 
+def test_a_stored_name_under_another_owner_is_refused_before_any_write(
+    archive: Path, alpha: Path, server: Server, remote: Path
+) -> None:
+    """A stored name is <owner>/<name>, and the owner half is checked too.
+
+    How one gets here: $GWARCHIVE_GITEA_OWNER changed after the first push, or
+    the repository came from a machine configured for another owner. Only the
+    name half is used from then on, so without the owner check this pushes to
+    lab/p0001--src--tool -- a repository the stored name never referred to --
+    and, because a stored name is never rewritten, .git/config goes on saying
+    elsewhere/... while every receipt says lab/... .
+
+    A review skipped the check and nothing failed: every other stored-name
+    test stores a name under the configured owner.
+    """
+    tool = alpha / "src" / "tool"
+    git(tool, "config", "gwarchive.git.repo", "elsewhere/p0001--src--tool")
+    make_repo(alpha / "fresh")
+    code, (entry,), err = push_json(archive, remote)
+    assert code == 1
+    repos = by_path(entry)
+    assert "elsewhere/p0001--src--tool is under another owner than lab" in str(repos["src/tool"]["error"])
+    assert "config --unset gwarchive.git.repo" in err
+    # Only that repository: its neighbour is created and pushed as usual.
+    assert repos["fresh"]["error"] is None
+    assert set(server.repos) == {"p0001--fresh"}
+    assert git(tool, "config", "gwarchive.git.repo") == "elsewhere/p0001--src--tool"
+    # offload is the command that deletes, so there it refuses the batch.
+    res = run("offload", "P1", "--remote", remote, "--yes", "--path", archive)
+    assert res.exit_code == 1
+    assert "under another owner" in res.stderr
+    assert (tool / "README").exists()
+
+
+def test_a_stored_owner_differing_only_in_case_is_the_same_owner(
+    archive: Path, alpha: Path, server: Server, remote: Path
+) -> None:
+    """Gitea's owner names are case-insensitive, so `Lab/x` and `lab/x` are one place.
+
+    The other edge of the owner check: comparing exactly would refuse a
+    repository whose name was stored while $GWARCHIVE_GITEA_OWNER was spelled
+    `Lab`, and tell the user to unset a name that is right.
+    """
+    tool = alpha / "src" / "tool"
+    git(tool, "config", "gwarchive.git.repo", "LAB/p0001--src--tool")
+    code, (entry,), _ = push_json(archive, remote)
+    assert code == 0
+    (repo,) = repos_of(entry)
+    assert repo["error"] is None and repo["repo"] == "lab/p0001--src--tool"
+    assert set(server.repos) == {"p0001--src--tool"}
+
+
 @pytest.mark.parametrize("root_repo", [False, True], ids=["plain", "into-a-repository"])
 def test_a_folder_moved_inside_another_keeps_its_repository(
     archive: Path, alpha: Path, server: Server, remote: Path, root_repo: bool
@@ -1245,6 +1339,44 @@ def test_a_moved_tag_is_refused(archive: Path, alpha: Path, server: Server, remo
     assert code == 1
     (ref,) = [r for r in refs_of(by_path(entry)["src/tool"]) if r["ref"] == "refs/tags/v1"]
     assert (ref["state"], ref["action"]) == ("tag moved", "refused")
+    assert server.refs("p0001--src--tool")["refs/tags/v1"] == old
+
+
+def test_a_moved_tag_is_refused_by_preflight_not_left_to_the_server(
+    archive: Path, alpha: Path, server: Server, remote: Path, rclone_local: list[list[str]]
+) -> None:
+    """The test above passes with a moved tag classified `pushed`. This one does not.
+
+    A real push has a second line of defence: the tag goes out without a
+    force, the server answers "already exists", and `_push` turns that back
+    into `refused` -- so after a real push the JSON is the same whichever way
+    pre-flight classified it, which is how a review made that change and
+    nothing noticed.
+
+    Pre-flight's own answer is what the two callers with no push behind them
+    rely on. A dry run must not predict a success the real run refuses, and
+    offload refuses the whole batch from pre-flight alone: classified
+    `pushed`, it would prompt, transfer everything to the remote, and only
+    then find out from the server.
+    """
+    tool = alpha / "src" / "tool"
+    git(tool, "tag", "v1")
+    assert push_json(archive, remote)[0] == 0
+    old = server.refs("p0001--src--tool")["refs/tags/v1"]
+    commit(tool, "later")
+    git(tool, "tag", "-f", "v1")
+    code, (entry,), err = push_json(archive, remote, "--dry-run")
+    assert code == 1
+    (ref,) = [r for r in refs_of(by_path(entry)["src/tool"]) if r["ref"] == "refs/tags/v1"]
+    assert (ref["state"], ref["action"]) == ("tag moved", "refused")
+    assert "--force-git" in err
+    rclone_local.clear()
+    server.calls.clear()
+    res = run("offload", "P1", "--remote", remote, "--yes", "--path", archive)
+    assert res.exit_code == 1
+    assert "Cannot offload" in res.stderr and "tag moved" in res.stderr
+    assert rclone_local == [] and server.writes() == []
+    assert (tool / "README").exists()
     assert server.refs("p0001--src--tool")["refs/tags/v1"] == old
 
 
@@ -1417,6 +1549,72 @@ def test_a_second_wip_run_replaces_the_branch_without_a_prompt(
     second = server.refs("p0001--src--tool")[ref]
     assert second != first
     assert git(server.bare("p0001--src--tool"), "show", f"{second}:README") == "second"
+
+
+def test_this_hosts_own_wip_branch_is_never_classified(
+    archive: Path, alpha: Path, server: Server, remote: Path
+) -> None:
+    """wip/<host> is gwarchive's own ref: replaced by force every run, never compared.
+
+    `classify` steps over it, and a review deleted that step with nothing
+    failing. From the second --wip run on, the branch is on the server and not
+    local, so without the step it is listed as `server-only` and recorded in the
+    tombstone as one of the repository's refs -- at the sha this very run then
+    overwrites, so the record is stale the moment it is written.
+    """
+    tool = alpha / "src" / "tool"
+    own = f"refs/heads/wip/{gitrepo.wip_host()}"
+    (tool / "README").write_text("first\n")
+    code, (entry,), _ = push_json(archive, remote, "--wip")
+    assert code == 0
+    assert by_path(entry)["src/tool"]["wip"] == own.removeprefix("refs/heads/")
+    first = server.refs("p0001--src--tool")[own]
+    (tool / "README").write_text("second\n")
+    code, (entry,), _ = push_json(archive, remote, "--wip")
+    assert code == 0
+    assert server.refs("p0001--src--tool")[own] != first
+    listed = [r["ref"] for r in refs_of(by_path(entry)["src/tool"])]
+    assert "refs/heads/main" in listed and own not in listed
+    record = (tombstone.read_tombstone(alpha) or {})["git"]
+    assert isinstance(record, dict)
+    assert list(record["repos"][0]["refs"]) == ["refs/heads/main"]
+
+
+def test_a_local_branch_named_like_the_wip_branch_does_not_refuse_the_run(
+    archive: Path, alpha: Path, server: Server, remote: Path
+) -> None:
+    """The loud half of the test above: the same skip, with a local wip/<host>.
+
+    Once the server's wip/<host> holds a wip commit, a local branch of that
+    name with a commit of its own can never match it. Classified like any
+    branch it is `diverged` (the wip commit's objects are local, having been
+    built here) and refused -- every run, and in offload that refuses the
+    whole batch, over a ref the tool put there itself and is about to replace
+    by force anyway.
+
+    What the skip costs is deliberate and pinned here too: under --wip that
+    local branch is not pushed. The name is gwarchive's on the server.
+    """
+    tool = alpha / "src" / "tool"
+    short = f"wip/{gitrepo.wip_host()}"
+    own = f"refs/heads/{short}"
+    (tool / "README").write_text("first\n")
+    assert push_json(archive, remote, "--wip")[0] == 0
+    first = server.refs("p0001--src--tool")[own]
+    git(tool, "stash", "-q")
+    git(tool, "checkout", "-q", "-b", short)
+    mine = commit(tool, "own")
+    git(tool, "checkout", "-q", "main")
+    (tool / "README").write_text("second\n")
+    code, (entry,), err = push_json(archive, remote, "--wip")
+    assert code == 0, err
+    repo = by_path(entry)["src/tool"]
+    assert repo["error"] is None and repo["wip"] == short
+    assert own not in [r["ref"] for r in refs_of(repo)]
+    second = server.refs("p0001--src--tool")[own]
+    assert second not in (first, mine)
+    assert git(server.bare("p0001--src--tool"), "show", f"{second}:README") == "second"
+    assert git(tool, "rev-parse", own) == mine
 
 
 def test_without_wip_a_dirty_repository_is_named_in_the_offload_log(
