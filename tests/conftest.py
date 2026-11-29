@@ -50,6 +50,29 @@ def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(output, "VERBOSE", False)
 
 
+@pytest.fixture(autouse=True)
+def never_really_exec(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test may actually start a program.
+
+    Without this the suite can go GREEN while the approval gate is broken. A
+    command test that reaches a launch calls the real os.execvpe, which
+    REPLACES the pytest process with the configured command; `echo` exits 0,
+    so pytest's own exit status is 0 and the run looks like a pass with a few
+    dots and no summary. Verified against two deliberate regressions -- a gate
+    that accepts stale configs, and a missing `return` after --approve -- both
+    of which produced `pytest exit=0`.
+
+    Tests that mean to observe a launch patch `external.run_agent` themselves,
+    which shadows this.
+    """
+
+    def _forbidden(*args: object, **kwargs: object) -> int:
+        raise AssertionError("a test reached a real exec: patch external.run_agent to observe launches")
+
+    monkeypatch.setattr(os, "execvpe", _forbidden)
+    monkeypatch.setattr(os, "execvp", _forbidden)
+
+
 def run(*args: object, input: str | None = None) -> Result:  # noqa: A002
     return runner.invoke(options.app, [str(a) for a in args], input=input)
 

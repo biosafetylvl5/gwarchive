@@ -33,6 +33,7 @@ LAYER = {
     "tombstone": 2,
     "external": 2,
     "forge": 2,
+    "agentconf": 2,
     "destination": 3,
     "tarball": 3,
     "gitrepo": 3,
@@ -54,7 +55,7 @@ LAYER = {
 SEAMS = {"clock", "external", "forge", "tarball"}
 PATCHED = {
     "clock": {"today", "now_stamp", "archive_stamp"},
-    "external": {"run_rclone", "run_zstd", "run_pokeget", "run_git"},
+    "external": {"run_rclone", "run_zstd", "run_pokeget", "run_git", "run_agent"},
     "forge": {"request"},
     "tarball": {"pick_codec", "create_archive"},
 }
@@ -181,6 +182,7 @@ def test_every_command_is_registered_in_help_order() -> None:
         "oldify",
         "list",
         "find",
+        "agent",
         "push",
         "offload",
         "pull",
