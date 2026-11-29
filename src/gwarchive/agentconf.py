@@ -129,27 +129,34 @@ def user_config_path() -> Path:
     return base / "gwarchive" / USER_CONFIG_NAME
 
 
-def _strings(value: object) -> tuple[str, ...] | None:
-    """A list-of-strings field, or None if it is anything else.
+def _strings(value: object, key: str) -> tuple[str, ...] | None:
+    """A list-of-strings field, None if absent, ConfigError if it is anything else.
 
-    TOML gives real types, so this is narrower than the tombstone readers need
-    to be -- but a list with one non-string in it still has to fail as a whole
-    rather than silently dropping the odd element out of an argv.
+    Refusing rather than ignoring, because these become argv. A dropped element
+    does not fail -- it launches something subtly different from what was
+    written, and says nothing. This module's whole posture is that a config
+    which cannot be honoured is an error rather than a silence.
     """
-    if not isinstance(value, list):
+    if value is None:
         return None
-    if not all(isinstance(item, str) for item in value):
-        return None
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ConfigError(f"{key!r} must be a list of strings")
     return tuple(str(item) for item in value)
 
 
-def _str_map(value: object) -> Mapping[str, str] | None:
-    """A table of string-to-string, or None."""
-    if not isinstance(value, dict):
+def _str_map(value: object, key: str) -> Mapping[str, str] | None:
+    """A table of string-to-string, None if absent, ConfigError otherwise.
+
+    One wrong value used to discard the WHOLE table, so `env` with a single
+    integer in it launched with no environment at all and no message.
+    """
+    if value is None:
         return None
-    if not all(isinstance(key, str) and isinstance(item, str) for key, item in value.items()):
-        return None
-    return {str(key): str(item) for key, item in value.items()}
+    if not isinstance(value, dict) or not all(
+        isinstance(k, str) and isinstance(item, str) for k, item in value.items()
+    ):
+        raise ConfigError(f"{key!r} must be a table of strings")
+    return {str(k): str(item) for k, item in value.items()}
 
 
 def _load(path: Path) -> tuple[str, dict[str, object] | None]:
@@ -243,9 +250,9 @@ def read_access(folder: Path) -> tuple[str, Access | None, str | None]:
         "ok",
         Access(
             profile=profile if isinstance(profile, str) else None,
-            share=_strings(data.get("share")) or (),
-            share_rw=_strings(data.get("share_rw")) or (),
-            args=_strings(data.get("args")) or (),
+            share=_strings(data.get("share"), "share") or (),
+            share_rw=_strings(data.get("share_rw"), "share_rw") or (),
+            args=_strings(data.get("args"), "args") or (),
         ),
         text,
     )
@@ -271,18 +278,21 @@ def select_profile(data: Mapping[str, object], name: str) -> Profile:
         known = ", ".join(sorted(key for key in table if isinstance(key, str))) or "none"
         raise ConfigError(f"unknown profile {name!r}; defined: {known}")
 
-    command = _strings(entry.get("command"))
+    command = _strings(entry.get("command"), "command")
     if not command:
         raise ConfigError(f"profile {name!r} has no 'command' (a non-empty list of strings)")
 
+    for flag in ("exec", "allow_folder_args"):
+        if flag in entry and not isinstance(entry[flag], bool):
+            raise ConfigError(f"{flag!r} must be true or false")
     replace = entry.get("exec")
     allow_args = entry.get("allow_folder_args")
     return Profile(
         name=name,
         command=command,
-        share_args=_strings(entry.get("share_args")) or (),
-        share_rw_args=_strings(entry.get("share_rw_args")) or (),
-        env=_str_map(entry.get("env")) or {},
+        share_args=_strings(entry.get("share_args"), "share_args") or (),
+        share_rw_args=_strings(entry.get("share_rw_args"), "share_rw_args") or (),
+        env=_str_map(entry.get("env"), "env") or {},
         replace_process=replace if isinstance(replace, bool) else True,
         allow_folder_args=allow_args if isinstance(allow_args, bool) else False,
     )

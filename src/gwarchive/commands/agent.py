@@ -22,7 +22,7 @@ from rich.text import Text
 
 from gwarchive import agentconf, external
 from gwarchive.agentconf import ACCESS_NAME, USER_CONFIG_NAME, ConfigError
-from gwarchive.naming import folder_prefix
+from gwarchive.naming import CATEGORIES, folder_prefix
 from gwarchive.options import (
     AgentProfile,
     AgentSelector,
@@ -61,9 +61,22 @@ _ACCESS_REFUSALS = {
 
 
 def _folder_for(selector: str | None, base_path: Path) -> tuple[Path, str]:
-    """The archive folder to work in, and its category."""
+    """The archive folder to work in, and its category.
+
+    A prefix or a path, as the option's help says. `resolve_prefix` handles
+    prefixes only, so a path is resolved here rather than leaving the help
+    promising something that exits 2.
+    """
     if selector:
-        found = resolve_prefix(selector, base_path)
+        candidate = Path(selector).expanduser()
+        if candidate.is_dir():
+            parts = parts_below(candidate.resolve(), base_path)
+            if not parts:
+                raise die(f"{selector} is not inside the archive", code=2)
+            return _folder_from_parts(parts, base_path)
+        # quiet: resolve_prefix prints its own miss, and a second message here
+        # made every typo report the same failure twice in different words.
+        found = resolve_prefix(selector, base_path, quiet=True)
         if not found:
             raise die(f"no folder matches {selector!r}", code=2)
         parts = parts_below(found, base_path)
@@ -73,6 +86,22 @@ def _folder_for(selector: str | None, base_path: Path) -> tuple[Path, str]:
 
     parts = parts_below(Path.cwd(), base_path)
     if not parts or len(parts) < 2:
+        raise die(
+            "not inside an archive folder",
+            code=2,
+            fix=f"name one: {program()} agent P0104",
+        )
+    return _folder_from_parts(parts, base_path)
+
+
+def _folder_from_parts(parts: tuple[str, ...], base_path: Path) -> tuple[Path, str]:
+    """The archive folder those path components sit in, refusing anything else.
+
+    Any two components under the root used to pass, so `Project/scratch/y` and
+    `.gwarchive-cache/x/y` both resolved to a "folder" with `{id}` set to a
+    directory name. A folder here is a NUMBERED folder; nothing else is one.
+    """
+    if len(parts) < 2 or parts[0] not in CATEGORIES.values() or folder_prefix(parts[1]) is None:
         raise die(
             "not inside an archive folder",
             code=2,
@@ -99,8 +128,15 @@ def _shared_paths(selectors: list[str] | None, base_path: Path) -> list[str]:
     return out
 
 
-@app.command()
+@app.command(
+    # Everything after `--` belongs to the agent, not to us. Without these,
+    # Typer rejects an unknown option as a usage error, so the plan's
+    # `g agent P0104 -- --model opus` was exit 2 and only a FOLDER could add
+    # arguments -- the keyboard could not.
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+)
 def agent(
+    ctx: typer.Context,
     selector: AgentSelector = None,
     *,
     profile: AgentProfile = None,
@@ -120,6 +156,7 @@ def agent(
 
         gwarchive agent P0104
         gwarchive agent P0104 --with P0097
+        gwarchive agent P0104 -- --model opus
         gwarchive agent --show
 
     `--json` resolves and prints without launching: an agent would write over
@@ -138,7 +175,10 @@ def agent(
     # One read of the folder config, carried from here on. Re-reading it per
     # check is what let the file be one thing when approved and another when
     # launched.
-    state, access, text = agentconf.read_access(folder)
+    try:
+        state, access, text = agentconf.read_access(folder)
+    except ConfigError as exc:
+        raise die(f"{ACCESS_NAME} in {folder.name}: {exc}", code=2) from exc
     if state in _ACCESS_REFUSALS:
         raise die(_ACCESS_REFUSALS[state], code=2)
 
@@ -190,7 +230,9 @@ def agent(
         # as written, because it knows nothing of the archive root. Resolving
         # only the command-line half -- which this did at first -- hands the
         # agent a folder's share as the literal string "P0097".
-        merged = agentconf.resolve(user_data, access, profile, share or [], share_rw or [])
+        # ctx.args is what followed `--`. It goes last, after the folder's
+        # own args, so the keyboard has the final word.
+        merged = agentconf.resolve(user_data, access, profile, share or [], share_rw or [], list(ctx.args))
         resolution = agentconf.Resolution(
             profile_name=merged.profile_name,
             shares=tuple(_shared_paths(list(merged.shares), base_path)),

@@ -423,3 +423,75 @@ def test_folder_args_are_appended_raw(
     run("agent", "P0001", "--approve", "--path", archive)
     run("agent", "P0001", "--path", archive)
     assert launches[0]["argv"][1:] == ["{folder}"]
+
+
+# ---------------------------------------------------------------------------
+# Selector handling and `--` passthrough
+# ---------------------------------------------------------------------------
+
+
+def test_extra_args_after_a_double_dash_reach_the_agent(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """Without this only a FOLDER could add arguments; the keyboard could not."""
+    run("agent", "P0001", "--path", archive, "--", "--model", "opus")
+    assert launches[0]["argv"][-2:] == ["--model", "opus"]
+
+
+def test_the_keyboard_has_the_last_word_over_the_folder(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    user_config.write_text(
+        'default = "open"\n\n[profile.open]\ncommand = ["echo"]\nallow_folder_args = true\n',
+        encoding="utf-8",
+    )
+    access(folder, 'profile = "open"\nargs = ["--from-folder"]\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--path", archive, "--", "--from-keyboard")
+    assert launches[0]["argv"][1:] == ["--from-folder", "--from-keyboard"]
+
+
+def test_a_path_selector_works_as_the_help_promises(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """The option says 'prefix or path'; a path used to exit 2."""
+    run("agent", str(folder), "--path", archive)
+    assert launches[0]["cwd"] == folder
+
+
+def test_a_missed_selector_reports_once(archive: Path, user_config: Path) -> None:
+    """Two messages in different words for one typo is one too many."""
+    result = run("agent", "P9999", "--path", archive)
+    assert result.exit_code == 2
+    assert result.output.lower().count("p9999") == 1, result.output
+
+
+def test_an_unnumbered_directory_is_not_a_folder(
+    archive: Path, user_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`Project/scratch/y` used to resolve, with {id} set to a directory name."""
+    scratch = archive / "Project" / "scratch" / "y"
+    scratch.mkdir(parents=True)
+    monkeypatch.chdir(scratch)
+    result = run("agent", "--path", archive)
+    assert result.exit_code == 2
+    assert "not inside an archive folder" in result.output
+
+
+def test_a_subdirectory_still_means_its_folder(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    launches: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The counterpart to the test above: the guard must discriminate, not just refuse.
+
+    Running three levels down inside a project still means that project --
+    otherwise the grant would depend on where you happened to be standing.
+    """
+    deep = folder / "src" / "inner"
+    deep.mkdir(parents=True)
+    monkeypatch.chdir(deep)
+    run("agent", "--path", archive)
+    assert launches[0]["cwd"] == folder

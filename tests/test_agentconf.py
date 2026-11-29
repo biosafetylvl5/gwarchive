@@ -167,13 +167,28 @@ def test_access_group_or_other_writable_is_unsafe(tmp_path: Path) -> None:
     assert agentconf.read_access(tmp_path)[:2] == ("unsafe", None)
 
 
-def test_access_ignores_wrongly_typed_declarative_values(tmp_path: Path) -> None:
-    """A list with a non-string in it fails as a whole rather than losing one argv element."""
+def test_a_wrongly_typed_value_is_refused_not_dropped(tmp_path: Path) -> None:
+    """Dropping it launches something subtly different from what was written, silently."""
     write(tmp_path / ACCESS_NAME, 'profile = "sandboxed"\nshare = ["P0097", 7]\n')
-    state, access, _ = agentconf.read_access(tmp_path)
-    assert state == "ok"
-    assert access is not None
-    assert access.share == ()
+    with pytest.raises(ConfigError, match="'share' must be a list of strings"):
+        agentconf.read_access(tmp_path)
+
+    write(tmp_path / ACCESS_NAME, 'profile = "sandboxed"\nshare = "P0097"\n')
+    with pytest.raises(ConfigError, match="'share' must be a list of strings"):
+        agentconf.read_access(tmp_path)
+
+
+def test_a_whole_env_table_is_never_discarded_over_one_value(tmp_path: Path) -> None:
+    """One integer used to throw the table away, launching with no env and no message."""
+    with pytest.raises(ConfigError, match="'env' must be a table of strings"):
+        agentconf.select_profile({"profile": {"p": {"command": ["x"], "env": {"A": "1", "N": 1}}}}, "p")
+
+
+@pytest.mark.parametrize("flag", ["exec", "allow_folder_args"])
+def test_a_string_where_a_bool_belongs_is_refused(flag: str) -> None:
+    """`exec = "false"` is a non-empty string; silently it meant the opposite."""
+    with pytest.raises(ConfigError, match=f"'{flag}' must be true or false"):
+        agentconf.select_profile({"profile": {"p": {"command": ["x"], flag: "false"}}}, "p")
 
 
 # ---------------------------------------------------------------------------
