@@ -417,7 +417,7 @@ def read_approvals(store: Path | None = None) -> dict[str, dict[str, str]]:
     }
 
 
-def _access_text(folder: Path) -> str | None:
+def access_text(folder: Path) -> str | None:
     """The folder config's raw bytes as text, or None if unreadable.
 
     Raw text, not the parsed table: a comment is content a human should be
@@ -442,7 +442,7 @@ def approval_state(folder: Path, store: Path | None = None) -> str:
     reading -- the same config in a different place is a different grant -- but
     it is friction in an archive where renaming is routine.
     """
-    text = _access_text(folder)
+    text = access_text(folder)
     if text is None:
         return "absent"
     record = read_approvals(store).get(str(folder.resolve()))
@@ -458,7 +458,7 @@ def approval_diff(folder: Path, store: Path | None = None) -> list[str]:
     refusal that says merely "it changed" sends you off to diff it by hand, and
     the one job approvals have is that a human reads the thing.
     """
-    text = _access_text(folder)
+    text = access_text(folder)
     if text is None:
         return []
     record = read_approvals(store).get(str(folder.resolve())) or {}
@@ -479,7 +479,7 @@ def approve(folder: Path, store: Path | None = None) -> None:
     fails closed and would make every folder ask again, and the file records
     which folders you work in.
     """
-    text = _access_text(folder)
+    text = access_text(folder)
     if text is None:
         raise ConfigError(f"no {ACCESS_NAME} in {folder}")
     path = store if store is not None else approvals_path()

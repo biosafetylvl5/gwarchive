@@ -135,3 +135,27 @@ RestoreKeepLocal = Annotated[
         "--keep-local", help="Clear offloaded status using the files already present; fetch nothing"
     ),
 ]
+AgentSelector = Annotated[
+    str | None,
+    typer.Argument(help="Folder prefix or path. Omit for the current directory."),
+]
+AgentProfile = Annotated[
+    str | None,
+    typer.Option("--profile", help="Profile to launch, overriding .access.toml and the default"),
+]
+# `--with` cannot name its parameter after itself: `with` is a keyword. The
+# flag is spelled out here, so the parameter is free to be called `share`.
+WithShare = Annotated[
+    list[str] | None,
+    typer.Option("--with", "-w", help="Also show the agent this folder, read-only (repeatable)"),
+]
+WithShareRw = Annotated[
+    list[str] | None,
+    typer.Option("--with-rw", help="Also show the agent this folder, writable (repeatable)"),
+]
+ShowPlan = Annotated[
+    bool, typer.Option("--show", help="Print the resolved plan and the folder's config, then exit")
+]
+ApproveAccess = Annotated[
+    bool, typer.Option("--approve", help="Record this folder's .access.toml as read and accepted")
+]

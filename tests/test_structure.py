@@ -178,6 +178,7 @@ def test_every_command_is_registered_in_help_order() -> None:
         "oldify",
         "list",
         "find",
+        "agent",
         "push",
         "offload",
         "pull",

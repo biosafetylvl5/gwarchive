@@ -20,8 +20,8 @@ src/gwarchive/
     destination.py  resolve_destination, the pre-flight guards, run_fs
     tarball.py      codecs, tar streaming, hashing, the version index    SEAM
     sync.py         staging, scratch space, retention, target resolution
-    options.py      the Typer app, the root callback, 17 Annotated aliases
-    commands/       structure, move, browse, upload, download, stats,
+    options.py      the Typer app, the root callback, 24 Annotated aliases
+    commands/       structure, move, browse, agent, upload, download, stats,
                     verify, shell -- and an __init__ whose import ORDER matters
 ```
 
