@@ -15,12 +15,13 @@ src/gwarchive/
     output.py       consoles, QUIET/VERBOSE, every emitter, die, program()
     paths.py        archive root, walking, prefix resolution, allocation
     tombstone.py    .gwarchive-offload.json read/write, tolerant JSON readers
-    external.py     rclone / zstd / pokeget, remote target validation    SEAM
+    agentconf.py    agents.toml / .access.toml, the capability split
+    external.py     rclone / zstd / pokeget / agent, remote targets    SEAM
     destination.py  resolve_destination, the pre-flight guards, run_fs
     tarball.py      codecs, tar streaming, hashing, the version index    SEAM
     sync.py         staging, scratch space, retention, target resolution
-    options.py      the Typer app, the root callback, 17 Annotated aliases
-    commands/       structure, move, browse, upload, download, stats,
+    options.py      the Typer app, the root callback, 24 Annotated aliases
+    commands/       structure, move, browse, agent, upload, download, stats,
                     verify, shell -- and an __init__ whose import ORDER matters
 ```
 
@@ -54,15 +55,15 @@ changing either.
 
 **1. Imports point downward.** A module may import its own layer or below.
 
-| Layer | Modules                          |
-| ----- | -------------------------------- |
-| 0     | `naming`, `clock`, `__init__`    |
-| 1     | `output`                         |
-| 2     | `paths`, `tombstone`, `external` |
-| 3     | `destination`, `tarball`         |
-| 4     | `sync`, `options`                |
-| 5     | `commands/*`                     |
-| 6     | `__main__`                       |
+| Layer | Modules                                       |
+| ----- | --------------------------------------------- |
+| 0     | `naming`, `clock`, `__init__`                 |
+| 1     | `output`                                      |
+| 2     | `paths`, `tombstone`, `external`, `agentconf` |
+| 3     | `destination`, `tarball`                      |
+| 4     | `sync`, `options`                             |
+| 5     | `commands/*`                                  |
+| 6     | `__main__`                                    |
 
 `output` is layer 1 because everything calls `die()` on it. The guard parses
 imports with `ast`; a text search misfires on strings like `naming.py`'s
@@ -70,11 +71,11 @@ imports with `ast`; a text search misfires on strings like `naming.py`'s
 
 **2. Patched callables are imported as modules, never by name.**
 
-| Module     | Patched                                 |
-| ---------- | --------------------------------------- |
-| `clock`    | `today`, `now_stamp`, `archive_stamp`   |
-| `external` | `run_rclone`, `run_zstd`, `run_pokeget` |
-| `tarball`  | `pick_codec`, `create_archive`          |
+| Module     | Patched                                              |
+| ---------- | ---------------------------------------------------- |
+| `clock`    | `today`, `now_stamp`, `archive_stamp`                |
+| `external` | `run_rclone`, `run_zstd`, `run_pokeget`, `run_agent` |
+| `tarball`  | `pick_codec`, `create_archive`                       |
 
 Write `tarball.pick_codec()`, not `from gwarchive.tarball import pick_codec`: a
 from-import binds the real function, and the test double never reaches it.

@@ -1,0 +1,534 @@
+"""Agent launcher configuration: `agents.toml` (yours) and `.access.toml` (a folder's).
+
+`g agent` runs a command this file resolves. That single sentence is the whole
+threat model: the folder half of this configuration lives inside a directory an
+agent can write to, so if a folder could name the command, any agent able to
+write its own project could have arbitrary argv executed as you, outside
+whatever confined it, on its next launch.
+
+Hence the split this module exists to enforce. Keys divide into two kinds:
+
+    executable   command, env, share_args, share_rw_args, exec
+    declarative  profile, share, share_rw
+    opt-in       args -- see below
+
+`args` is the awkward one, and it is called out rather than filed under
+"declarative": it appends to the agent's argv, so for any command with a
+permission flag -- or a profile whose `command` stops short of naming what to
+run -- a folder could change what happens. It is therefore refused unless the
+chosen profile sets `allow_folder_args = true`.
+
+The other executable keys are read ONLY from the user config, which lives
+outside the archive. A folder may *select* a profile you already trust and name folders it
+wants shown -- never what runs. `read_access` refuses a folder file that
+oversteps rather than ignoring the offending key, because silently dropping it
+would leave the folder's author believing something took effect.
+
+Both readers are tolerant in the same spirit as `tombstone`: this is untrusted
+input that arrives over the network. `.access.toml` travels with the folder, so
+a file read here may have been written on another machine, restored from a
+backup, or pushed by someone else -- which is also why it is deliberately NOT
+in the `.gwarchive-*` namespace, whose members are stripped from both the
+rclone and the tarball paths (`naming._reserved_member`).
+
+The name `.access.toml` is not reserved, so a folder may carry one that belongs
+to something else entirely. A file with none of our declarative keys is
+therefore treated as ABSENT rather than as an error -- `g agent` must not break
+in a folder that merely shares the name. A file carrying only executable keys is
+likewise not ours, so it is ignored; it grants nothing precisely because nothing
+reads it.
+"""
+
+import contextlib
+import difflib
+import hashlib
+import json
+import os
+import re
+import tempfile
+import tomllib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from gwarchive import clock
+
+ACCESS_NAME = ".access.toml"
+"""The per-folder file. Travels with the folder; see the module docstring."""
+
+USER_CONFIG_NAME = "agents.toml"
+"""The per-user file, under ``$XDG_CONFIG_HOME/gwarchive`` or ``~/.config/gwarchive``."""
+
+EXECUTABLE_KEYS = frozenset({"command", "env", "share_args", "share_rw_args", "exec"})
+"""Keys that decide what runs. User config only -- see the module docstring."""
+
+DECLARATIVE_KEYS = frozenset({"profile", "share", "share_rw", "args"})
+"""Keys a folder may carry. They choose among what you already trust, and name data."""
+
+_FACT_TOKENS = frozenset({"folder", "name", "id", "category", "base"})
+"""Placeholders every template may use. ``path`` is extra, and only for share args."""
+
+# A token is a brace-wrapped identifier. A brace that does not open one -- `{`,
+# `a{b` -- is left alone, so a command wanting a literal brace still works.
+#
+# `${X}` therefore DOES match, and raises. That is deliberate: nothing here
+# expands shell variables, so a `${X}` written in a template would otherwise
+# reach the agent verbatim and look like a substitution that silently failed.
+# Saying so is better than passing it through. The cost is that a literal
+# `${X}` cannot be sent to an agent; nothing has wanted to yet.
+_TOKEN = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+class ConfigError(ValueError):
+    """Invalid configuration. The command layer turns this into exit 2."""
+
+
+@dataclass(frozen=True)
+class Profile:
+    """One launchable profile, as resolved from the user config."""
+
+    name: str
+    command: tuple[str, ...]
+    share_args: tuple[str, ...] = ()
+    share_rw_args: tuple[str, ...] = ()
+    env: Mapping[str, str] = field(default_factory=dict)
+    replace_process: bool = True
+    allow_folder_args: bool = False
+
+
+@dataclass(frozen=True)
+class Access:
+    """What a folder's `.access.toml` asked for. Declarative keys only, by construction."""
+
+    profile: str | None = None
+    share: tuple[str, ...] = ()
+    share_rw: tuple[str, ...] = ()
+    args: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Resolution:
+    """The three sources settled into one answer. See `resolve`."""
+
+    profile_name: str
+    shares: tuple[str, ...] = ()
+    shares_rw: tuple[str, ...] = ()
+    args: tuple[str, ...] = ()
+
+
+def user_config_path() -> Path:
+    """Where the user config lives, honouring ``$XDG_CONFIG_HOME``.
+
+    Read from the environment on every call rather than cached at import: a
+    module-level constant would capture whatever the first import saw, and the
+    command tests repoint ``$XDG_CONFIG_HOME`` per test so they never read the
+    developer's own config.
+    """
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".config"
+    return base / "gwarchive" / USER_CONFIG_NAME
+
+
+def _strings(value: object, key: str) -> tuple[str, ...] | None:
+    """A list-of-strings field, None if absent, ConfigError if it is anything else.
+
+    Refusing rather than ignoring, because these become argv. A dropped element
+    does not fail -- it launches something subtly different from what was
+    written, and says nothing. This module's whole posture is that a config
+    which cannot be honoured is an error rather than a silence.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ConfigError(f"{key!r} must be a list of strings")
+    return tuple(str(item) for item in value)
+
+
+def _str_map(value: object, key: str) -> Mapping[str, str] | None:
+    """A table of string-to-string, None if absent, ConfigError otherwise.
+
+    One wrong value used to discard the WHOLE table, so `env` with a single
+    integer in it launched with no environment at all and no message.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not all(
+        isinstance(k, str) and isinstance(item, str) for k, item in value.items()
+    ):
+        raise ConfigError(f"{key!r} must be a table of strings")
+    return {str(k): str(item) for k, item in value.items()}
+
+
+def _load(path: Path) -> tuple[str, dict[str, object] | None]:
+    """Parse a TOML file into ``(state, data)``: ``absent``, ``corrupt`` or ``ok``.
+
+    ValueError, not just ``tomllib.TOMLDecodeError`` (a subclass): a file that is
+    not valid UTF-8 raises UnicodeDecodeError from ``read_text``, also a
+    ValueError, and that has to read as corrupt rather than crash every caller.
+    """
+    if not path.is_file():
+        return "absent", None
+    try:
+        return "ok", tomllib.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return "corrupt", None
+
+
+def read_user_config(path: Path | None = None) -> tuple[str, dict[str, object] | None]:
+    """The user config: ``absent`` / ``corrupt`` / ``ok``.
+
+    No safety checks on this one. It is yours, it lives outside the archive, and
+    nothing writes it but you -- the checks in `read_access` exist because that
+    file arrives from elsewhere.
+    """
+    return _load(path if path is not None else user_config_path())
+
+
+def _unsafe_reason(path: Path) -> str | None:
+    """Why this file must not be trusted, or None.
+
+    Both checks are cheap and close the dull attacks. A symlink is refused
+    outright rather than resolved: following one would let a folder point at a
+    file outside itself and have its contents treated as that folder's wishes.
+    """
+    if path.is_symlink():
+        return "it is a symlink"
+    try:
+        mode = path.stat().st_mode
+    except OSError:  # pragma: no cover -- is_file() already succeeded
+        return "it could not be read"
+    if mode & 0o022:
+        return "it is writable by group or other"
+    return None
+
+
+def read_access(folder: Path) -> tuple[str, Access | None, str | None]:
+    """A folder's `.access.toml`, and which of six states it is in.
+
+    ``absent`` / ``unsafe`` / ``corrupt`` / ``foreign`` / ``forbidden`` / ``ok``.
+
+    The distinction between ``foreign`` and ``forbidden`` is the load-bearing
+    one, and it is not symmetric on purpose:
+
+    ``foreign``   none of our declarative keys, so the file is not ours. Treated
+                  as absent by callers. The name is unreserved and perfectly
+                  ordinary, so another tool's file must not break `g agent`.
+    ``forbidden`` ours -- it selects a profile or names shares -- AND it carries
+                  an executable key. Refused loudly. This is the attack the
+                  module exists to stop, and a folder that tries it has to hear
+                  about it rather than have the key quietly dropped.
+
+    A file carrying executable keys and nothing else is ``foreign``: not ours,
+    so never read, so it grants nothing.
+    """
+    path = folder / ACCESS_NAME
+    if not path.is_file():
+        return "absent", None, None
+    if _unsafe_reason(path) is not None:
+        return "unsafe", None, None
+    # ONE read. The bytes parsed here are the bytes the caller hands to
+    # `approval_state`, so the file cannot be one thing when it is checked and
+    # another when it is used. Re-reading in each function left exactly that
+    # gap, and a process with write access to the folder -- an agent already
+    # running in it -- could sit in the middle of it.
+    text = _access_text(path.parent)
+    if text is None:  # pragma: no cover -- is_file() just succeeded
+        return "absent", None, None
+    try:
+        data: dict[str, object] = tomllib.loads(text)
+    except ValueError:
+        return "corrupt", None, text
+
+    declared = DECLARATIVE_KEYS & data.keys()
+    if not declared:
+        return "foreign", None, text
+    if EXECUTABLE_KEYS & data.keys():
+        return "forbidden", None, text
+
+    profile = data.get("profile")
+    return (
+        "ok",
+        Access(
+            profile=profile if isinstance(profile, str) else None,
+            share=_strings(data.get("share"), "share") or (),
+            share_rw=_strings(data.get("share_rw"), "share_rw") or (),
+            args=_strings(data.get("args"), "args") or (),
+        ),
+        text,
+    )
+
+
+def default_profile_name(data: Mapping[str, object]) -> str | None:
+    """The user config's ``default``, if it names one."""
+    value = data.get("default")
+    return value if isinstance(value, str) else None
+
+
+def select_profile(data: Mapping[str, object], name: str) -> Profile:
+    """One profile out of the user config, or ConfigError saying why not.
+
+    ``command`` is the only required key: a profile that cannot say what to run
+    is not a profile, and catching it here beats an ENOENT from the exec.
+    """
+    table = data.get("profile")
+    if not isinstance(table, dict):
+        raise ConfigError("no [profile.*] tables are defined")
+    entry = table.get(name)
+    if not isinstance(entry, dict):
+        known = ", ".join(sorted(key for key in table if isinstance(key, str))) or "none"
+        raise ConfigError(f"unknown profile {name!r}; defined: {known}")
+
+    command = _strings(entry.get("command"), "command")
+    if not command:
+        raise ConfigError(f"profile {name!r} has no 'command' (a non-empty list of strings)")
+
+    for flag in ("exec", "allow_folder_args"):
+        if flag in entry and not isinstance(entry[flag], bool):
+            raise ConfigError(f"{flag!r} must be true or false")
+    replace = entry.get("exec")
+    allow_args = entry.get("allow_folder_args")
+    return Profile(
+        name=name,
+        command=command,
+        share_args=_strings(entry.get("share_args"), "share_args") or (),
+        share_rw_args=_strings(entry.get("share_rw_args"), "share_rw_args") or (),
+        env=_str_map(entry.get("env"), "env") or {},
+        replace_process=replace if isinstance(replace, bool) else True,
+        allow_folder_args=allow_args if isinstance(allow_args, bool) else False,
+    )
+
+
+def resolve(
+    user: Mapping[str, object],
+    access: Access | None,
+    profile: str | None = None,
+    shares: Sequence[str] = (),
+    shares_rw: Sequence[str] = (),
+    args: Sequence[str] = (),
+) -> Resolution:
+    """Settle user config, folder config and command line into one answer.
+
+    Precedence for the profile is lowest to highest: the user config's
+    ``default``, then the folder's ``profile``, then an explicit override.
+    Whoever is closest to the keyboard wins, and a folder can only redirect to
+    a profile its owner already defined -- `select_profile` is what refuses an
+    invented one.
+
+    Shares CONCATENATE rather than replace, folder first. A folder asking for
+    one more shared path should not silently drop the ones already established,
+    and `--with` on the command line is an addition by its nature: there is no
+    spelling of it that means "and drop the others", which is the right default
+    for a flag that widens access.
+
+    Nothing here resolves a share to a path. These are still whatever was
+    written -- an archive ID, usually -- because selector resolution belongs to
+    the command layer, which owns the archive root this module knows nothing
+    about.
+    """
+    chosen = profile or (access.profile if access else None) or default_profile_name(user)
+    if not chosen:
+        raise ConfigError("no profile given, none set in .access.toml, and no 'default' in agents.toml")
+    folder = access or Access()
+    return Resolution(
+        profile_name=chosen,
+        shares=(*folder.share, *shares),
+        shares_rw=(*folder.share_rw, *shares_rw),
+        args=(*folder.args, *args),
+    )
+
+
+def substitute(template: Sequence[str], facts: Mapping[str, str], shared: str | None = None) -> list[str]:
+    """Expand placeholders, one element at a time, one pass, closed set.
+
+    Substitution produces argv ELEMENTS and never a string anybody re-parses, so
+    no shell is involved at any point. That matters more here than in most
+    tools: every folder name in this archive contains a space, and plenty carry
+    brackets too.
+
+    An unknown token raises rather than expanding to nothing. The empty
+    expansion is the dangerous failure -- a share argument that silently loses
+    its path does not fail, it just grants something other than what was asked
+    for.
+    """
+    allowed = _FACT_TOKENS if shared is None else _FACT_TOKENS | {"path"}
+    values = dict(facts)
+    if shared is not None:
+        values["path"] = shared
+
+    def expand(match: re.Match[str]) -> str:
+        token = match.group(1)
+        if token not in allowed:
+            # The hint is only true of `path`. Appending it to every unknown
+            # token sent whoever mistyped `{folder}` looking at share arguments.
+            hint = " ({path} is only valid in share arguments)" if token == "path" else ""
+            raise ConfigError(f"unknown placeholder {{{token}}}{hint}")
+        return values[token]
+
+    return [_TOKEN.sub(expand, element) for element in template]
+
+
+def build_argv(
+    profile: Profile,
+    facts: Mapping[str, str],
+    shares: Sequence[str] = (),
+    shares_rw: Sequence[str] = (),
+    extra: Sequence[str] = (),
+) -> list[str]:
+    """The full argv: command, then one expansion of the share args per shared folder.
+
+    Shares expand the template once each rather than appending a joined string,
+    which is what lets the same five keys drive `--with PATH`, `-v PATH:/ro` and
+    whatever the next tool wants, with this module knowing none of them.
+    """
+    argv = substitute(profile.command, facts)
+    for path in shares:
+        if not profile.share_args:
+            raise ConfigError(f"profile {profile.name!r} has no 'share_args', so it cannot take shares")
+        argv.extend(substitute(profile.share_args, facts, path))
+    for path in shares_rw:
+        if not profile.share_rw_args:
+            raise ConfigError(
+                f"profile {profile.name!r} has no 'share_rw_args', so it cannot take writable shares"
+            )
+        argv.extend(substitute(profile.share_rw_args, facts, path))
+    argv.extend(extra)
+    return argv
+
+
+# ---------------------------------------------------------------------------
+# Approvals
+#
+# `.access.toml` travels with its folder, so a file read here may have been
+# written on another machine, restored from a backup, or pushed by someone
+# else. The capability split bounds what it can ask for; approvals are what
+# make the remaining asks -- which folders to show an agent -- something a
+# human saw once.
+#
+# The store lives OUTSIDE the archive for two reasons, either of which would
+# be enough: inside, it would be writable by the agents it constrains, and it
+# would sync to the remote, so approving on one machine would silently approve
+# everywhere.
+# ---------------------------------------------------------------------------
+
+APPROVALS_NAME = "agent-approvals.json"
+"""Under ``$XDG_STATE_HOME/gwarchive`` or ``~/.local/state/gwarchive``."""
+
+
+def approvals_path() -> Path:
+    """Where approvals are recorded. Read from the environment on every call."""
+    xdg = os.environ.get("XDG_STATE_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".local" / "state"
+    return base / "gwarchive" / APPROVALS_NAME
+
+
+def digest(text: str) -> str:
+    """The content fingerprint an approval is keyed on."""
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def read_approvals(store: Path | None = None) -> dict[str, dict[str, str]]:
+    """Every recorded approval, or an empty mapping.
+
+    Tolerant like the tombstone readers, and for the same reason: a corrupt
+    store must not crash every launch. It reads as "nothing is approved", which
+    fails CLOSED -- the next launch asks for approval again rather than
+    accepting a file nobody vouched for.
+    """
+    path = store if store is not None else approvals_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        key: {k: v for k, v in value.items() if isinstance(k, str) and isinstance(v, str)}
+        for key, value in data.items()
+        if isinstance(key, str) and isinstance(value, dict)
+    }
+
+
+def _access_text(folder: Path) -> str | None:
+    """The folder config's raw bytes as text, or None if unreadable.
+
+    Raw text, not the parsed table: a comment is content a human should be
+    shown again if it changes, and hashing the parse would call a rewritten
+    comment identical.
+    """
+    path = folder / ACCESS_NAME
+    if not path.is_file():
+        return None
+    try:
+        return path.read_text(encoding="utf-8")
+    except (ValueError, OSError):
+        return None
+
+
+def approval_state(folder: Path, text: str | None, store: Path | None = None) -> str:
+    """``absent`` / ``unapproved`` / ``stale`` / ``ok`` for a folder's config.
+
+    Keyed on the folder's absolute path AND the content digest. The path half
+    has a consequence worth knowing: `g mv` moves a folder, so its approval
+    does not follow it and the next launch asks again. That is the honest
+    reading -- the same config in a different place is a different grant -- but
+    it is friction in an archive where renaming is routine.
+    """
+    if text is None:
+        return "absent"
+    record = read_approvals(store).get(str(folder.resolve()))
+    if record is None:
+        return "unapproved"
+    return "ok" if record.get("digest") == digest(text) else "stale"
+
+
+def approval_diff(folder: Path, text: str | None, store: Path | None = None) -> list[str]:
+    """What changed since approval, as unified diff lines. Empty if nothing did.
+
+    This is why the store keeps the approved CONTENT and not only its digest. A
+    refusal that says merely "it changed" sends you off to diff it by hand, and
+    the one job approvals have is that a human reads the thing.
+    """
+    if text is None:
+        return []
+    record = read_approvals(store).get(str(folder.resolve())) or {}
+    return list(
+        difflib.unified_diff(
+            record.get("content", "").splitlines(keepends=True),
+            text.splitlines(keepends=True),
+            fromfile=f"{ACCESS_NAME} (approved)",
+            tofile=f"{ACCESS_NAME} (now)",
+        )
+    )
+
+
+def approve(folder: Path, text: str | None, store: Path | None = None) -> None:
+    """Record the folder's config as read and accepted.
+
+    Written atomically and 0600: a half-written store reads as corrupt, which
+    fails closed and would make every folder ask again, and the file records
+    which folders you work in.
+    """
+    if text is None:
+        raise ConfigError(f"no {ACCESS_NAME} in {folder}")
+    path = store if store is not None else approvals_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    records = read_approvals(path)
+    records[str(folder.resolve())] = {
+        "digest": digest(text),
+        "approved_at": clock.now_stamp(),
+        "content": text,
+    }
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{APPROVALS_NAME}.tmp-", dir=path.parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(records, indent=2, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
