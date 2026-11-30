@@ -125,10 +125,26 @@ def _shared_paths(selectors: list[str] | None, base_path: Path) -> list[str]:
     """
     out = []
     for selector in selectors or []:
-        # quiet: resolve_prefix prints its own miss, and a second message made
-        # one typo report the same failure twice in different words -- the
-        # duplication already fixed for the folder selector.
-        found = resolve_prefix(selector, base_path, quiet=True)
+        candidate = Path(selector).expanduser()
+        if candidate.is_dir():
+            # A path, as the folder selector already accepts -- but it has to
+            # be INSIDE the archive. Decided rather than left open: the value
+            # of this vocabulary is that a grant is a folder someone can name
+            # and audit, and `--with /` would end that quietly. The error says
+            # which rule was broken, instead of the misleading "no folder
+            # matches" a path used to get.
+            if parts_below(candidate.resolve(), base_path) is None:
+                raise die(
+                    f"cannot share {selector}: it is outside the archive",
+                    code=2,
+                    fix="shares name folders in the archive; copy what the agent needs into one",
+                )
+            found: Path | None = candidate.resolve()
+        else:
+            # quiet: resolve_prefix prints its own miss, and a second message
+            # made one typo report the same failure twice in different words
+            # -- the duplication already fixed for the folder selector.
+            found = resolve_prefix(selector, base_path, quiet=True)
         if not found:
             raise die(f"cannot share {selector!r}: no folder matches", code=2)
         if is_offloaded(found):
@@ -272,6 +288,17 @@ def agent(
     user_state, user_data = agentconf.read_user_config()
     if user_state == "corrupt":
         raise die(f"{agentconf.user_config_path()} is not readable as TOML", code=2)
+    if user_state == "absent":
+        # Refusing, not falling back to $SHELL. Decided rather than left open:
+        # a shell that appears where an agent was asked for reads as a broken
+        # launch, and the whole command is about being explicit regarding what
+        # runs. But a first run should say what to write, not only that
+        # something is missing.
+        raise die(
+            f"no {agentconf.USER_CONFIG_NAME}: there are no profiles to launch",
+            code=2,
+            fix=f"write {agentconf.user_config_path()} -- see README.md, 'Agents'",
+        )
     user_data = user_data or {}
 
     try:

@@ -254,17 +254,21 @@ Three rules the command keeps, each of which has already been broken once:
 `/tmp` is not an `rwDir` either — seatbelt matches resolved paths and `/tmp`
 is a symlink, so declaring it grants nothing.
 
-Three questions this feature left open, recorded here because the plan file
-that held them is dropped once the work lands:
+Three questions this feature left open, now decided:
 
-- **Should `--with` accept paths outside the archive?** Every other selector
-  in the tool refuses one. Allowing it would make `g agent` useful for work
-  outside the archive; refusing keeps the vocabulary archive-shaped.
-- **Per-profile `cwd`?** A container profile might want the agent started
-  somewhere other than the folder. `{folder}` covers what is in sight.
-- **What should happen with no config anywhere?** It refuses today. The
-  alternative is `$SHELL` in the folder, which risks being mistaken for a
-  broken launch.
+- **`--with` takes a path, but it must be inside the archive.** A path is
+  accepted because the folder selector already takes one and the inconsistency
+  was just a worse error message. It is bounded to the archive because the
+  value of this vocabulary is that a grant is a folder somebody can name and
+  audit, and `--with /` would end that quietly.
+- **No per-profile `cwd`.** A profile could name where to start the agent, but
+  that decouples where it runs from what was granted, and those being the same
+  thing is the point. `{folder}` covers what is in sight; nothing has wanted
+  the other yet.
+- **No config anywhere refuses; it does not fall back to `$SHELL`.** A shell
+  appearing where an agent was asked for reads as a broken launch, and this
+  command is about being explicit regarding what runs. The refusal names the
+  file to write, because a first run should not have to guess.
 
 **`conftest.never_really_exec` is load-bearing.** Without it a command test
 that reaches a launch calls the real `os.execvpe`, which REPLACES the pytest

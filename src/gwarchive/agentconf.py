@@ -404,7 +404,9 @@ def resolve(
     """
     chosen = profile or (access.profile if access else None) or default_profile_name(user)
     if not chosen:
-        raise ConfigError("no profile given, none set in .access.toml, and no 'default' in agents.toml")
+        raise ConfigError(
+            f"no profile to launch: none given, none in {ACCESS_NAME}, and no 'default' in {USER_CONFIG_NAME}"
+        )
     folder = access or Access()
     return Resolution(
         profile_name=chosen,

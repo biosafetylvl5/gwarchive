@@ -578,7 +578,7 @@ def test_resolve_profile_precedence_is_default_then_folder_then_flag() -> None:
 
 
 def test_resolve_needs_a_profile_from_somewhere() -> None:
-    with pytest.raises(ConfigError, match="no profile given"):
+    with pytest.raises(ConfigError, match="no profile to launch"):
         agentconf.resolve({}, None)
 
 

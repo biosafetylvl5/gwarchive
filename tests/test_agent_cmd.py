@@ -702,3 +702,46 @@ def test_an_unapproved_unreadable_config_is_refused(
     result = run("agent", "P0001", "--path", archive)
     assert result.exit_code == 2
     assert launches == []
+
+
+# ---------------------------------------------------------------------------
+# Three decisions that were open, now closed
+# ---------------------------------------------------------------------------
+
+
+def test_a_share_may_be_a_path_inside_the_archive(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """Consistent with the folder selector, which already takes a path."""
+    run("create", "P", "Beta", "--path", archive)
+    beta = archive / "Project" / "P0002 Beta"
+    run("agent", "P0001", "--profile", "sharing", "--with", str(beta), "--path", archive)
+    assert str(beta.resolve()) in launches[0]["argv"]
+
+
+def test_a_share_outside_the_archive_is_refused(
+    archive: Path, folder: Path, user_config: Path, tmp_path: Path, launches: list[dict[str, Any]]
+) -> None:
+    """`--with /` would end the vocabulary quietly; the error says which rule broke."""
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    result = run("agent", "P0001", "--profile", "sharing", "--with", str(outside), "--path", archive)
+    assert result.exit_code == 2
+    assert "outside the archive" in result.output
+    assert launches == []
+
+
+def test_no_user_config_refuses_and_says_where_to_write_one(
+    archive: Path,
+    folder: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    launches: list[dict[str, Any]],
+) -> None:
+    """Refusing, not $SHELL: a shell where an agent was asked for reads as a broken launch."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "empty"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 2
+    assert "agents.toml" in result.output
+    assert launches == []

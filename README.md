@@ -206,7 +206,8 @@ a folder and it asks once more.
 - **`gwarchive agent` is not a sandbox.** It starts what the profile names. If
   that command confines the agent, the agent is confined; if not, not.
 - The unit is a *folder*: three levels down inside a project still means that
-  project.
+  project. `--with` takes a prefix or a path, but only inside the archive.
+- With no `agents.toml` it refuses rather than dropping you into a shell.
 - `--json` and `--dry-run` resolve without launching. An agent would write
   over the JSON the moment it started.
 - `--approve` refuses `--quiet` and `--json`, because approving means a human
