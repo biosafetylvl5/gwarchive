@@ -11,6 +11,7 @@ to observe what would have started.
 # cspell:ignore dryrun approv
 
 import json
+import shutil
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,21 @@ import pytest
 from conftest import run
 
 from gwarchive import external
+
+ECHO = str(Path(shutil.which("echo") or "echo").resolve())
+"""What `command = ["echo"]` becomes once the command has resolved it.
+
+Not the literal "echo", and deliberately not its basename either. `agent`
+resolves the binary to an ABSOLUTE, symlink-free path before handing it over
+-- that is the fix for a relative PATH entry re-resolving inside the
+agent-writable folder -- and nixpkgs ships bin/echo as a symlink to the
+coreutils multi-call binary. So the basename is "coreutils" under `nix build`
+and "echo" on an ordinary macOS PATH.
+
+Asserting the resolution is the contract; asserting the basename was asserting
+the platform. Nothing caught it because no CI job runs nix, and `nix build` is
+the only thing that runs this suite with the store on PATH.
+"""
 
 
 @pytest.fixture
@@ -63,7 +79,7 @@ def test_json_resolves_a_plan_without_launching(archive: Path, folder: Path, use
     """--json owns stdout; an agent would write over it the moment it started."""
     payload = plan("agent", "P0001", "--path", archive)
     assert payload["profile"] == "plain"
-    assert Path(payload["argv"][0]).name == "echo"
+    assert payload["argv"][0] == ECHO
     assert payload["folder"] == str(folder.absolute())
     assert payload["approval"] == "absent"
 
@@ -219,7 +235,7 @@ def test_show_prints_the_argv_and_the_config(archive: Path, folder: Path, user_c
     """--show exists to display these; `detail` would have hidden them behind --verbose."""
     access(folder, 'profile = "sharing"\n')
     shown = run("agent", "P0001", "--show", "--path", archive)
-    assert "echo" in shown.output
+    assert ECHO in shown.output
     assert 'profile = "sharing"' in shown.output
 
 
@@ -266,7 +282,7 @@ def test_a_plain_invocation_launches(
     result = run("agent", "P0001", "--path", archive)
     assert result.exit_code == 0
     assert len(launches) == 1
-    assert Path(launches[0]["argv"][0]).name == "echo"
+    assert launches[0]["argv"][0] == ECHO
     assert launches[0]["cwd"] == folder
     assert launches[0]["replace"] is True
 
