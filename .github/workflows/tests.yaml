@@ -75,7 +75,9 @@ jobs:
     # The canary re-resolves and is expected to churn; it must not run the
     # pinned matrix twice a week for nothing.
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    # Pinned per leg: see the `include` below for why 3.11.0 cannot use
+    # ubuntu-latest. Every other leg follows it as before.
+    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -90,6 +92,28 @@ jobs:
         # backport, so the floating leg cannot reach `_vet_member`'s reason for
         # existing. This leg is that range.
         python-version: ['3.11.0', '3.11', '3.12', '3.13']
+        include:
+          # ubuntu-latest moved to 26.04, and actions/python-versions ships
+          # 3.11.0 only as far as 24.04 -- so this leg stopped being able to
+          # install its interpreter at all:
+          #
+          #     The version '3.11.0' with architecture 'x64' was not found
+          #     for Ubuntu 26.04.
+          #
+          # The failure is the one shape that matters here, because it does
+          # not look like lost coverage: the job goes red for a reason that
+          # reads as infrastructure, and the obvious repair -- drop the leg --
+          # is exactly the wrong one. 26.04's oldest 3.11 is 3.11.15, which
+          # already carries the `filter="data"` backport, so moving this leg
+          # forward would silently retire the only test of the range
+          # `_vet_member` exists for.
+          #
+          # 24.04 is the newest image that still ships 3.11.0 (verified
+          # against versions-manifest.json: 20.04, 22.04 and 24.04 do, 26.04
+          # does not). Revisit when 24.04 is retired -- at that point the leg
+          # needs a different interpreter source, not a newer Python.
+          - python-version: '3.11.0'
+            runner: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
 
