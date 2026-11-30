@@ -13,6 +13,7 @@ words:
   - agentconf
   - argparse
   - bwrap
+  - cachix
   - charliermarsh
   - chdir
   - chdirs
