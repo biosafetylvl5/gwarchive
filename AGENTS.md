@@ -254,6 +254,18 @@ Three rules the command keeps, each of which has already been broken once:
 `/tmp` is not an `rwDir` either — seatbelt matches resolved paths and `/tmp`
 is a symlink, so declaring it grants nothing.
 
+Three questions this feature left open, recorded here because the plan file
+that held them is dropped once the work lands:
+
+- **Should `--with` accept paths outside the archive?** Every other selector
+  in the tool refuses one. Allowing it would make `g agent` useful for work
+  outside the archive; refusing keeps the vocabulary archive-shaped.
+- **Per-profile `cwd`?** A container profile might want the agent started
+  somewhere other than the folder. `{folder}` covers what is in sight.
+- **What should happen with no config anywhere?** It refuses today. The
+  alternative is `$SHELL` in the folder, which risks being mistaken for a
+  broken launch.
+
 **`conftest.never_really_exec` is load-bearing.** Without it a command test
 that reaches a launch calls the real `os.execvpe`, which REPLACES the pytest
 process; `echo` exits 0, so the run looks like a pass with a few dots and no
