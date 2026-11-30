@@ -8,6 +8,7 @@ the bare repository when asked to create one.
 
 import json
 import os
+import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -570,7 +571,10 @@ def test_offload_dry_run_refuses_like_the_real_run(
     rclone_local.clear()
     res = run("offload", "P1", "--remote", remote, "--dry-run", "--path", archive)
     assert res.exit_code == 1
-    assert "diverged main" in res.stderr or "unknown main" in res.stderr
+    # `unknown`, not "either": the setup commits locally and never fetches, so
+    # the server sha is not present locally. An `or` here would let the
+    # classification flip silently, and the two mean different things.
+    assert "unknown main" in res.stderr
     assert rclone_local == []
     assert (tool / "README").exists()
 
@@ -1091,7 +1095,9 @@ def test_a_name_past_the_limit_is_cut_and_hashed(
     assert code == 0
     name = str(by_path(entry)["x" * 120]["repo"]).removeprefix("lab/")
     assert len(name) <= 100
-    assert name.startswith("p0001--xxx") and name[-9] == "-" and int(name[-8:], 16) >= 0
+    # `int(..., 16) >= 0` was true of anything that parsed as hex; the suffix
+    # being eight hex digits is the actual contract.
+    assert name.startswith("p0001--xxx") and re.fullmatch(r"-[0-9a-f]{8}", name[-9:])
     assert name in server.repos
 
 
@@ -1825,7 +1831,11 @@ def test_a_repository_clean_filter_does_not_run_during_dry_run(
     # this is about. Clear it so the only thing that can recreate it is us.
     marker.unlink(missing_ok=True)
 
-    push_json(archive, remote, "--dry-run")
+    # The exit code first: without it, any regression that makes the push die
+    # early makes "the filter did not run" trivially true, and the only
+    # coverage of a real sandbox escape goes green having exercised nothing.
+    code, _, err = push_json(archive, remote, "--dry-run")
+    assert code == 0, err
     assert not marker.exists(), "a repository's clean filter ran during --dry-run"
 
 
@@ -1841,7 +1851,8 @@ def test_a_repository_clean_filter_does_not_run_during_a_real_push(
     (repo / "README").write_text("changed\n")
     marker.unlink(missing_ok=True)
 
-    push_json(archive, remote)
+    code, _, err = push_json(archive, remote)
+    assert code == 0, err
     assert not marker.exists(), "a repository's clean filter ran during push"
 
 

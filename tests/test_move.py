@@ -90,11 +90,15 @@ def test_mv_refuses_a_move_that_would_duplicate_a_prefix(archive: Path) -> None:
 
 
 def test_mv_dry_run_leaves_the_filesystem_alone(archive: Path) -> None:
+    """Relative paths, not basenames. A move inside the archive changes where a
+    folder is and not what it is called, so comparing `p.name` was blind to the
+    one thing this test exists to catch: the real move produces an identical
+    sorted list of names."""
     run("create", "P", "Alpha", "--path", archive)
-    before = sorted(p.name for p in archive.rglob("*"))
+    before = sorted(str(p.relative_to(archive)) for p in archive.rglob("*"))
     result = run("mv", "P1", "Archive", "--dry-run", "--path", archive)
     assert "Would move" in result.stdout
-    assert sorted(p.name for p in archive.rglob("*")) == before
+    assert sorted(str(p.relative_to(archive)) for p in archive.rglob("*")) == before
 
 
 def test_mv_refuses_to_move_a_folder_into_itself(archive: Path) -> None:
@@ -121,12 +125,15 @@ def test_dry_run_output_keeps_the_shape_of_the_real_thing(
     archive: Path, folder: Path, args: tuple[str, ...], expected: str
 ) -> None:
     """AGENTS.md promises the same shape, differing only in the verb."""
-    before = sorted(p.name for p in (archive / "Project").iterdir())
+    # The whole archive by relative path. Scoped to Project/ and compared by
+    # basename, this saw neither the `cp P1 A` parametrization (which writes
+    # into Archive/) nor a move, which changes a path and not a name.
+    before = sorted(str(p.relative_to(archive)) for p in archive.rglob("*"))
     result = run(*args, "--dry-run", "--path", archive)
     assert result.exit_code == 0
     assert expected in result.stdout
     assert "from" in result.stdout and "to" in result.stdout
-    assert sorted(p.name for p in (archive / "Project").iterdir()) == before
+    assert sorted(str(p.relative_to(archive)) for p in archive.rglob("*")) == before
 
 
 def test_oldify_honors_the_date_flag(archive: Path) -> None:

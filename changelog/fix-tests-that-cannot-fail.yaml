@@ -1,0 +1,27 @@
+bug fix:
+  - title: "Nine test assertions that could not fail now can"
+    description: |
+      A review of the suite turned up assertions that would have held with the
+      code under test deleted. The prompt-count test counted stdout, where the
+      prompt never appears, and compared with `<=` -- so it read `0 <= 1` and
+      would have passed a prompt that vanished, which is the one thing its name
+      promises. Two dry-run tests compared basenames, and a move inside the
+      archive changes a path and not a name, so the real move produced an
+      identical list. One asserted a summary it built itself, with a different
+      remote list than the run used. One asserted that a class is a subclass of
+      object.
+
+      Each fix was checked by breaking the thing the test names and confirming
+      the test fails: the prompt redirected to stdout, the prompt removed
+      entirely, the summary's wording changed, the dry run made to move for
+      real.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - tests/test_push_offload.py
+        - tests/test_move.py
+        - tests/test_git.py
+        - tests/test_cli.py
+        - tests/test_agent_seam.py
+        - pyproject.toml

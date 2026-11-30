@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from conftest import run
 
-from gwarchive import external, naming, paths, sync, tarball, tombstone
+from gwarchive import external, naming, tarball, tombstone
 
 
 def test_keep_prunes_on_every_remote_it_recorded(
@@ -499,7 +499,6 @@ def test_offload_writes_tombstone_before_deleting(
     (folder / "doc.txt").write_text("data")
 
     seen: list[bool] = []
-    real_rmtree = shutil.rmtree
 
     def spy_unlink(self: Path, missing_ok: bool = False) -> None:
         seen.append(tombstone.is_offloaded(folder))
@@ -507,7 +506,6 @@ def test_offload_writes_tombstone_before_deleting(
 
     real_unlink = Path.unlink
     monkeypatch.setattr(Path, "unlink", spy_unlink)
-    monkeypatch.setattr(shutil, "rmtree", real_rmtree)
 
     res = run("offload", "P1", "--remote", "nas:archive", "--yes", "--path", archive)
     assert res.exit_code == 0
@@ -1170,17 +1168,15 @@ def test_offload_prompt_states_the_scratch_it_needs(
     assert res.exit_code == 1
     assert "Offload cancelled" in res.stderr
 
-    # Asserted against the summary itself rather than scraped out of the
-    # rendered panel: the panel goes to stderr so it cannot share stdout with a
-    # --json document, and its wrapping depends on the terminal width.
-    folder = archive / "Project" / "P0001 Alpha [draft]"
-    size, count = paths.compute_folder_stats(folder)
-    summary = sync.offload_summary(
-        [("Project", folder, size, count)], ["nas:archive"], archive, "tar.gz"
-    ).plain
-    assert "packs" in summary and "one tar.gz object per folder" in summary
-    assert "needs" in summary and "$TMPDIR" in summary
-    assert "frees" in summary
+    # Against the prompt the user actually saw. This used to call
+    # offload_summary itself and assert on the result -- with a different
+    # remote list than the run used -- so deleting the call from the command
+    # would have left it green. The panel goes to stderr, which is why it is
+    # not on stdout; the suite fixes COLUMNS=200, so wrapping is not a reason
+    # to avoid reading it.
+    assert "packs" in res.stderr and "one tar.gz object per folder" in res.stderr
+    assert "needs" in res.stderr and "$TMPDIR" in res.stderr
+    assert "frees" in res.stderr
 
 
 # ---------------------------------------------------------------------------
@@ -1451,7 +1447,11 @@ def test_restore_prompts_once_for_a_whole_category_overwrite(
 
     res = run("restore", "P", "--path", archive, input="n\n")
     assert res.exit_code == 1
-    assert res.stdout.count("Proceed with restore?") <= 1
+    # stderr, and `== 1`. It used to count stdout, where the prompt never
+    # appears, so the assertion read `0 <= 1` -- satisfied by one prompt, by
+    # ten, and by none at all. The name of this test is the one thing it did
+    # not check.
+    assert res.stderr.count("Proceed with restore?") == 1
     assert not calls
 
 

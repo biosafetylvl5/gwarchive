@@ -140,8 +140,3 @@ def test_run_agent_is_the_only_new_spawn_site() -> None:
         )
     }
     assert spawners == {"external.py"}
-
-
-def test_completed_process_type_is_untouched() -> None:
-    """Guards the import this module shares with the rest of external."""
-    assert issubclass(subprocess.CompletedProcess, object)

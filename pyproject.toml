@@ -310,8 +310,8 @@ sort_by_size = true
 # which on its own blows the ~10-entry kill criterion.
 ignore_decorators = ["@app.command", "@app.callback", "@pytest.fixture"]
 
-# Fixture parameters a test requests for its side effect and never reads, one
-# attribute assignment onto a stdlib tarfile.TarInfo, and two members of
+# Fixture parameters a test requests for its side effect and never reads, two
+# attribute assignments onto a stdlib tarfile.TarInfo, and two members of
 # monkeypatch stand-ins that exist to satisfy an external contract rather than
 # to be read here: `capture_output` on the _fake_run stand-ins (it must match
 # run_rclone's real signature -- .ruff.toml records the same reason for
@@ -319,7 +319,21 @@ ignore_decorators = ["@app.command", "@app.callback", "@pytest.fixture"]
 # shutil.disk_usage result, which production code reads as `.free`. And
 # `redirect_request`, forge's override of the urllib handler method, called by
 # urllib and never by name here.
-ignore_names = ["duplicates", "stray", "gzip_codec", "linkname", "capture_output", "free", "redirect_request"]
+# `type` joins `linkname` here, on the same TarInfo two lines above it in
+# conftest. It was clean only by accident until now: test_cli.py carried
+# `isinstance(..., type(list))`, and that bare `type` was enough to satisfy
+# vulture. Removing that assertion -- it was true of every function and tested
+# nothing -- left the write with no reader anywhere in the tree.
+ignore_names = [
+    "duplicates",
+    "stray",
+    "gzip_codec",
+    "linkname",
+    "type",
+    "capture_output",
+    "free",
+    "redirect_request",
+]
 
 # Eight suppressions for a clean run, against a ~10 kill criterion. This is
 # also why there is no whitelist.py: `vulture --make-whitelist` emits 52 lines

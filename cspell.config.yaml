@@ -159,6 +159,7 @@ words:
   - gwarchive
   - hardlinks
   - inspectable
+  - isinstance
   - iterdir
   - ITIMER
   - killpg
