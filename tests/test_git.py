@@ -516,7 +516,19 @@ def test_a_failed_lfs_push_sends_no_refs(
     before = server.refs("p0001--src--tool")
     (tool / ".git" / "lfs" / "objects").mkdir(parents=True)
     commit(tool, "big")
-    monkeypatch.setattr(gitrepo.shutil, "which", lambda name: f"/usr/bin/{name}")
+    # Only git-lfs is faked, and the real lookup is kept for everything else.
+    # `gitrepo.shutil` IS the shutil module, so this patch is global: a lambda
+    # answering every name sends `/usr/bin/git` to anything that resolves git
+    # this way. That is true on macOS and false inside `nix build`, where
+    # /usr/bin/git does not exist -- the push then died before emitting any
+    # JSON and this test failed on an unpack, two layers from the cause.
+    # Same shape as the git-lfs-absent test further down.
+    real_which = gitrepo.shutil.which
+    monkeypatch.setattr(
+        gitrepo.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name == "git-lfs" else real_which(name),
+    )
     real = external.run_git
     order: list[str] = []
 
