@@ -902,3 +902,58 @@ def test_listing_does_not_require_an_archive(tmp_path: Path, user_config: Path) 
     result = run("approvals", "--path", tmp_path / "no-such-archive", "--json")
     assert result.exit_code == 0
     assert json.loads(result.stdout) == []
+
+
+# ---------------------------------------------------------------------------
+# The share boundary
+#
+# `--with /` is the thing this vocabulary exists to prevent, and the guard
+# missed two ways of spelling it. A grant has to be one folder somebody can
+# name and audit; these pin the three shapes that were not.
+# ---------------------------------------------------------------------------
+
+
+def test_the_archive_root_is_not_a_shareable_folder(archive: Path, folder: Path, user_config: Path) -> None:
+    """`parts_below(root, root)` is `()` -- empty, falsy, and NOT None. The
+    guard tested `is None`, so the root passed and granted everything."""
+    result = run("agent", "P0001", "--profile", "sharing", "--with", str(archive), "--path", archive)
+    assert result.exit_code == 2
+    assert "not a folder in it" in result.output
+
+
+def test_a_category_is_not_a_shareable_folder(archive: Path, folder: Path, user_config: Path) -> None:
+    """Same hole one level down: `('Project',)` is also not None, and granting
+    it hands over every project at once."""
+    result = run(
+        "agent", "P0001", "--profile", "sharing", "--with", str(archive / "Project"), "--path", archive
+    )
+    assert result.exit_code == 2
+    assert "not a folder in it" in result.output
+
+
+def test_a_relative_share_is_refused(archive: Path, folder: Path, user_config: Path) -> None:
+    """The sharper half, because it needs no flag: a folder's own .access.toml
+    saying `share = ["."]` reads the same every time and approves to a stable
+    digest, then grants whatever directory the command was run from."""
+    result = run("agent", "P0001", "--profile", "sharing", "--with", ".", "--path", archive)
+    assert result.exit_code == 2
+    assert "depending on where the command was run" in result.output
+
+
+def test_a_relative_share_in_a_folders_own_config_is_refused(
+    archive: Path, folder: Path, user_config: Path
+) -> None:
+    """Approving it once must not buy a different grant on every launch."""
+    access(folder, 'profile = "sharing"\nshare = ["."]\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+    result = run("agent", "P0001", "--json", "--path", archive)
+    assert result.exit_code == 2
+    assert "depending on where the command was run" in result.output
+
+
+def test_a_real_folder_is_still_shareable_by_path(archive: Path, folder: Path, user_config: Path) -> None:
+    """The guard tightened around the three bad shapes, not around the good one."""
+    run("create", "P", "Beta", "--path", archive)
+    beta = archive / "Project" / "P0002 Beta"
+    payload = plan("agent", "P0001", "--profile", "sharing", "--with", str(beta), "--path", archive)
+    assert payload["shares"] == [str(beta.resolve())]
