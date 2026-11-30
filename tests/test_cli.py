@@ -46,5 +46,7 @@ def test_cd_names_the_prefix_it_normalised_to(archive: Path) -> None:
 
 def test_list_function_is_not_named_list() -> None:
     """The command function used to shadow the builtin."""
-    assert not isinstance(browse.list_folders, type(list))
+    # The name is the whole contract. The previous first line read as "is not
+    # the builtin list" but meant "is not a class", which is true of every
+    # function and said nothing about shadowing.
     assert browse.list_folders.__name__ == "list_folders"
