@@ -11,6 +11,7 @@ to observe what would have started.
 # cspell:ignore dryrun approv
 
 import json
+import os
 import shutil
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -761,3 +762,143 @@ def test_no_user_config_refuses_and_says_where_to_write_one(
     assert result.exit_code == 2
     assert "agents.toml" in result.output
     assert launches == []
+
+
+# ---------------------------------------------------------------------------
+# `approvals`
+#
+# The store `agent` reads, from the outside. Its own command because
+# agentconf's prune and forget must never run on the launch path: both clear
+# the record that was about to refuse.
+# ---------------------------------------------------------------------------
+
+
+def records(*args: object) -> Any:
+    """`approvals --json`, parsed."""
+    result = run("approvals", *args, "--json")
+    assert result.exit_code == 0, result.output
+    return json.loads(result.stdout)
+
+
+def test_approvals_lists_what_agent_approve_wrote(archive: Path, folder: Path, user_config: Path) -> None:
+    assert records("--path", archive) == []
+    access(folder, 'profile = "plain"\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+
+    listed = records("--path", archive)
+    assert [item["folder"] for item in listed] == [str(folder.resolve())]
+    assert listed[0]["status"] == "live"
+    assert listed[0]["approved_at"]
+    assert listed[0]["prunable"] is False
+
+
+def test_a_deleted_folder_is_gone_and_prunable(archive: Path, folder: Path, user_config: Path) -> None:
+    """`gone` is the only prunable status, so it is the one worth pinning."""
+    access(folder, 'profile = "plain"\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+    shutil.rmtree(folder)
+
+    listed = records("--path", archive)
+    assert listed[0]["status"] == "gone"
+    assert listed[0]["prunable"] is True
+
+
+def test_a_deleted_config_is_revoked_and_is_not_prunable(
+    archive: Path, folder: Path, user_config: Path
+) -> None:
+    """A config that was approved and has since gone is a CHANGE, not a blank
+    slate. Pruning it would make deleting the file the one edit needing no
+    approval."""
+    access(folder, 'profile = "plain"\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+    (folder / ".access.toml").unlink()
+
+    listed = records("--path", archive)
+    assert listed[0]["status"] == "revoked"
+    assert listed[0]["prunable"] is False
+
+    assert records("--prune", "--path", archive) == []
+    assert records("--path", archive)[0]["status"] == "revoked"  # still there
+
+
+def test_prune_drops_only_the_gone_record(archive: Path, folder: Path, user_config: Path) -> None:
+    run("create", "P", "Beta", "--path", archive)
+    beta = archive / "Project" / "P0002 Beta"
+    for place in (folder, beta):
+        access(place, 'profile = "plain"\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0002", "--approve", "--path", archive)
+    shutil.rmtree(beta)
+
+    dropped = records("--prune", "--path", archive)
+    assert [item["folder"] for item in dropped] == [str(beta.resolve())]
+    assert [item["folder"] for item in records("--path", archive)] == [str(folder.resolve())]
+
+
+def test_prune_dry_run_writes_nothing(archive: Path, folder: Path, user_config: Path) -> None:
+    access(folder, 'profile = "plain"\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+    shutil.rmtree(folder)
+
+    dropped = records("--prune", "--dry-run", "--path", archive)
+    assert [item["folder"] for item in dropped] == [str(folder.resolve())]
+    assert all(item["dry_run"] for item in dropped)
+    assert len(records("--path", archive)) == 1  # still recorded
+
+
+def test_prune_refuses_an_empty_root(archive: Path, folder: Path, user_config: Path) -> None:
+    """An unmounted volume looks, record by record, exactly like an archive
+    whose every folder was deleted. On Linux it even leaves the mountpoint
+    behind as an empty directory, so `is_dir()` alone waves it through."""
+    access(folder, 'profile = "plain"\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+
+    empty = archive.parent / "unmounted"
+    empty.mkdir()
+    result = run("approvals", "--prune", "--path", empty)
+    assert result.exit_code == 2
+    assert len(records("--path", archive)) == 1  # untouched
+
+
+def test_forget_drops_one_record_whatever_its_status(archive: Path, folder: Path, user_config: Path) -> None:
+    """The way out of `revoked`: yes, I deleted that config on purpose.
+    Nothing else offers one, since prune will not touch it."""
+    access(folder, 'profile = "plain"\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+    (folder / ".access.toml").unlink()
+    assert records("--path", archive)[0]["status"] == "revoked"
+
+    payload = records("--forget", folder, "--path", archive)
+    assert payload["forgotten"] is True
+    assert records("--path", archive) == []
+
+
+def test_forget_is_quiet_about_a_folder_it_has_no_record_for(archive: Path, user_config: Path) -> None:
+    """Asking must not leave a store behind."""
+    payload = records("--forget", archive / "Project" / "P0404 Nothing", "--path", archive)
+    assert payload["forgotten"] is False
+    assert not (Path(os.environ["XDG_STATE_HOME"]) / "gwarchive" / "agent-approvals.json").exists()
+
+
+def test_forget_dry_run_keeps_the_record(archive: Path, folder: Path, user_config: Path) -> None:
+    access(folder, 'profile = "plain"\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+
+    payload = records("--forget", folder, "--dry-run", "--path", archive)
+    assert payload["forgotten"] is False and payload["dry_run"] is True
+    assert len(records("--path", archive)) == 1
+
+
+def test_forget_and_prune_together_are_refused(archive: Path, user_config: Path) -> None:
+    """One names a record and the other finds them; together they would read
+    as "forget this one, and also whatever else"."""
+    result = run("approvals", "--forget", archive, "--prune", "--path", archive)
+    assert result.exit_code == 2
+
+
+def test_listing_does_not_require_an_archive(tmp_path: Path, user_config: Path) -> None:
+    """The store lives outside the archive, so a record whose archive is
+    unreachable is exactly what somebody would run this to look at."""
+    result = run("approvals", "--path", tmp_path / "no-such-archive", "--json")
+    assert result.exit_code == 0
+    assert json.loads(result.stdout) == []

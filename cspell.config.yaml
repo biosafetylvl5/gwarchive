@@ -18,6 +18,7 @@ words:
   - chdir
   - chdirs
   - CIRA
+  - cwd
   - commitizen
   - COMMITIZEN
   - configparser

@@ -183,3 +183,11 @@ ShowPlan = Annotated[
 ApproveAccess = Annotated[
     bool, typer.Option("--approve", help="Record this folder's .access.toml as read and accepted")
 ]
+# A PATH, not a prefix. The records worth forgetting are mostly ones whose
+# folder is gone, and a prefix cannot be resolved to a folder that is not
+# there. The listing prints the stored key; this takes it back.
+ApprovalsForget = Annotated[
+    str | None,
+    typer.Option("--forget", metavar="PATH", help="Drop the approval recorded for this folder"),
+]
+ApprovalsPrune = Annotated[bool, typer.Option("--prune", help="Drop every approval whose folder is gone")]
