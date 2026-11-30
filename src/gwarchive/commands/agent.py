@@ -104,6 +104,23 @@ def _folder_for(selector: str | None, base_path: Path) -> tuple[Path, str]:
     return _folder_from_parts(parts, base_path)
 
 
+def _names_a_folder(parts: tuple[str, ...] | None) -> bool:
+    """True when these components name a NUMBERED folder in a category.
+
+    One rule, both callers. They disagreed, and only one of them was right:
+    `_shared_paths` tested `parts_below(...) is None`, and `parts_below(root,
+    root)` is `()` -- empty, falsy, and not None. So `--with <the archive
+    root>` granted the whole archive and `--with <a category>` granted every
+    folder in it, which is the `--with /` this vocabulary exists to prevent.
+    """
+    return (
+        parts is not None
+        and len(parts) >= 2
+        and parts[0] in CATEGORIES.values()
+        and folder_prefix(parts[1]) is not None
+    )
+
+
 def _folder_from_parts(parts: tuple[str, ...], base_path: Path) -> tuple[Path, str]:
     """The archive folder those path components sit in, refusing anything else.
 
@@ -111,7 +128,7 @@ def _folder_from_parts(parts: tuple[str, ...], base_path: Path) -> tuple[Path, s
     `.gwarchive-cache/x/y` both resolved to a "folder" with `{id}` set to a
     directory name. A folder here is a NUMBERED folder; nothing else is one.
     """
-    if len(parts) < 2 or parts[0] not in CATEGORIES.values() or folder_prefix(parts[1]) is None:
+    if not _names_a_folder(parts):
         raise die(
             "not inside an archive folder",
             code=2,
@@ -134,16 +151,37 @@ def _shared_paths(selectors: list[str] | None, base_path: Path) -> list[str]:
         candidate = Path(selector).expanduser()
         if candidate.is_dir():
             # A path, as the folder selector already accepts -- but it has to
-            # be INSIDE the archive. Decided rather than left open: the value
-            # of this vocabulary is that a grant is a folder someone can name
-            # and audit, and `--with /` would end that quietly. The error says
-            # which rule was broken, instead of the misleading "no folder
-            # matches" a path used to get.
-            if parts_below(candidate.resolve(), base_path) is None:
+            # be ABSOLUTE and it has to name a FOLDER. Decided rather than
+            # left open: the value of this vocabulary is that a grant is a
+            # folder someone can name and audit, and `--with /` would end that
+            # quietly. The error says which rule was broken, instead of the
+            # misleading "no folder matches" a path used to get.
+            #
+            # Relative is refused before anything else, because a relative
+            # path in a folder's own .access.toml is not auditable: `share =
+            # ["."]` reads the same every time, approves once to a stable
+            # digest, and then grants a different directory on every launch --
+            # the whole archive from the root, the neighbouring project from
+            # inside it. A prefix is the cwd-independent way to say this.
+            if not candidate.is_absolute():
+                raise die(
+                    f"cannot share {selector!r}: a relative path names a different folder "
+                    "depending on where the command was run",
+                    code=2,
+                    fix="name it by prefix, or give the path in full",
+                )
+            parts = parts_below(candidate.resolve(), base_path)
+            if parts is None:
                 raise die(
                     f"cannot share {selector}: it is outside the archive",
                     code=2,
                     fix="shares name folders in the archive; copy what the agent needs into one",
+                )
+            if not _names_a_folder(parts):
+                raise die(
+                    f"cannot share {selector}: that is the archive itself or a category, not a folder in it",
+                    code=2,
+                    fix="shares name one numbered folder, so the grant is something you can audit",
                 )
             found: Path | None = candidate.resolve()
         else:

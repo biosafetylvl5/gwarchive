@@ -1,0 +1,20 @@
+bug fix:
+  - title: "A share names one folder, not the archive and not a category"
+    description: |
+      `--with` accepted the archive root and a bare category directory, and
+      granted the whole tree for either. The guard asked whether the path was
+      outside the archive by testing `parts_below(...) is None`, and the root's
+      answer is `()` -- empty, falsy, and not None. So the one spelling this
+      vocabulary exists to refuse was the one that passed.
+
+      A relative path is refused too, which is the half that needed no flag: a
+      folder's own `.access.toml` saying `share = ["."]` reads the same every
+      time and approves to a stable digest, then grants a different directory
+      on every launch -- the whole archive from the root, the neighbouring
+      project from inside it. Name a share by prefix, or give the path in full.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
