@@ -1,0 +1,20 @@
+bug fix:
+  - title: "Hints name the command you actually have, when it was installed under another name"
+    description: |
+      Every hint the tool prints advised `gwarchive ...`. That is right for a
+      normal install, and wrong for one that renamed the entry point -- a
+      nix-darwin host that symlinks it to `g` and puts only `g` on PATH gets a
+      command-not-found from every piece of advice the tool gives. The
+      self-contained `g.pyz` and the release binaries already avoided this by
+      naming themselves, because what they are called is visible from inside
+      the process. A renamed console script is not.
+
+      Set `$GWARCHIVE_PROGRAM` to the name you installed it as and the hints
+      use it. Nothing else changes: `shell-init` still emits what actually
+      runs, which was never the same question.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/output.py
+        - tests/test_shell.py

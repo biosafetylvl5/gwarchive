@@ -173,3 +173,44 @@ def test_a_frozen_binary_relaunches_itself_and_hints_its_own_name(monkeypatch: p
     # Windows: `.exe` is not part of what a user types.
     monkeypatch.setattr(sys, "executable", "/opt/gwarchive-windows-x86_64.exe")
     assert program() == "gwarchive-windows-x86_64"
+
+
+def test_a_renamed_entry_point_hints_the_name_it_was_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The console-script branch cannot see a rename, so the installation says so.
+
+    A nix-darwin host symlinks the package's `gwarchive` to `g` and puts only
+    that on PATH. Without the override every hint in the tool advises
+    `gwarchive ...`, which is a command-not-found there -- the same failure the
+    zipapp branch exists to avoid, arrived at from the other direction.
+    """
+    monkeypatch.setenv("GWARCHIVE_PROGRAM", "g")
+    assert program() == "g"
+
+
+def test_the_override_beats_the_name_a_frozen_binary_carries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Renaming a release binary is exactly the case the override is for, so it
+    wins over the name the binary happens to carry."""
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", "/opt/gwarchive-linux-x86_64")
+    monkeypatch.setenv("GWARCHIVE_PROGRAM", "g")
+    assert program() == "g"
+    assert launcher() == ["/opt/gwarchive-linux-x86_64"]  # what RUNS is unchanged
+
+
+@pytest.mark.parametrize("value", ["", "   ", "\n", "\t"])
+def test_a_blank_override_is_no_override(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    """Set-but-empty is how a shell passes "unset" by accident. Honouring it
+    would put the empty string where a command name goes."""
+    monkeypatch.setenv("GWARCHIVE_PROGRAM", value)
+    assert program() == "gwarchive"
+
+
+def test_the_override_cannot_break_the_line_it_lands_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`hint()` renders through Text(...), so markup is already inert. A newline
+    is the one that still shows: it would split a one-line hint in two."""
+    monkeypatch.setenv("GWARCHIVE_PROGRAM", "g\nrm -rf /")
+    assert program() == "grm -rf /"
+    assert "\n" not in program()
+
+    monkeypatch.setenv("GWARCHIVE_PROGRAM", "[bold]g[/bold]")
+    assert program() == "[bold]g[/bold]"  # inert in Text(), kept verbatim
