@@ -57,15 +57,15 @@ changing either.
 
 **1. Imports point downward.** A module may import its own layer or below.
 
-| Layer | Modules                                                  |
-| ----- | -------------------------------------------------------- |
-| 0     | `naming`, `clock`, `__init__`                            |
-| 1     | `output`                                                 |
-| 2     | `paths`, `tombstone`, `external`, `forge`, `agentconf`   |
-| 3     | `destination`, `tarball`, `gitrepo`                      |
-| 4     | `sync`, `options`                                        |
-| 5     | `commands/*`                                             |
-| 6     | `__main__`                                               |
+| Layer | Modules                                                |
+| ----- | ------------------------------------------------------ |
+| 0     | `naming`, `clock`, `__init__`                          |
+| 1     | `output`                                               |
+| 2     | `paths`, `tombstone`, `external`, `forge`, `agentconf` |
+| 3     | `destination`, `tarball`, `gitrepo`                    |
+| 4     | `sync`, `options`                                      |
+| 5     | `commands/*`                                           |
+| 6     | `__main__`                                             |
 
 `output` is layer 1 because everything calls `die()` on it. The guard parses
 imports with `ast`; a text search misfires on strings like `naming.py`'s
@@ -189,11 +189,11 @@ to its own project could have arbitrary argv executed as you, outside whatever
 confined it, on the next launch. So keys split by capability, and
 `agentconf.py` is where that is enforced:
 
-| Kind | Read from | Keys |
-| ---- | --------- | ---- |
-| executable | `agents.toml` only | `command`, `env`, `share_args`, `share_rw_args`, `exec` |
-| declarative | either | `profile`, `share`, `share_rw` |
-| opt-in | either, if the profile allows | `args` |
+| Kind        | Read from                     | Keys                                                    |
+| ----------- | ----------------------------- | ------------------------------------------------------- |
+| executable  | `agents.toml` only            | `command`, `env`, `share_args`, `share_rw_args`, `exec` |
+| declarative | either                        | `profile`, `share`, `share_rw`                          |
+| opt-in      | either, if the profile allows | `args`                                                  |
 
 `read_access` REFUSES a folder file that oversteps rather than dropping the
 key, so its author is not left believing it took effect. A file with none of
