@@ -294,7 +294,24 @@ def program() -> str:
     Under a PyInstaller binary it is the binary's own name, minus any `.exe`:
     the release ships `gwarchive-linux-x86_64` and friends, and a user who never
     renamed theirs has no `gwarchive` to type either.
+
+    `$GWARCHIVE_PROGRAM` overrides all of it, for the case those two cover by
+    inspection and the console script cannot: an installation that renamed the
+    entry point. A nix-darwin host that symlinks the package's `gwarchive` to
+    `g` and puts only that on PATH gets every hint in the tool advising a
+    command-not-found, which is the same failure the zipapp branch exists to
+    avoid -- but nothing about the process reveals the new name. `sys.argv[0]`
+    cannot supply it: under pytest argv[0] is pytest's own path, as
+    `launcher()` notes for the same reason, so reading it would make the hints
+    advise `pytest`. So the installation that did the renaming says so.
+
+    Control characters are dropped rather than trusted. The value reaches a
+    one-line hint through `Text(...)`, so it cannot break the markup, but a
+    newline in it would still break the line.
     """
+    override = "".join(c for c in os.environ.get("GWARCHIVE_PROGRAM", "") if c.isprintable())
+    if override.strip():
+        return override.strip()
     if getattr(sys, "frozen", False):
         return Path(sys.executable).stem
     argv0 = Path(sys.argv[0])
