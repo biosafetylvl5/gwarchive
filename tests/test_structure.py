@@ -183,6 +183,7 @@ def test_every_command_is_registered_in_help_order() -> None:
         "list",
         "find",
         "agent",
+        "approvals",
         "push",
         "offload",
         "pull",

@@ -1,4 +1,4 @@
-"""Importing this package registers all 20 commands on the Typer app.
+"""Importing this package registers all 21 commands on the Typer app.
 
 THE IMPORT ORDER BELOW IS THE --help ORDER. Each module registers its commands
 with @app.command() at import time, so reordering these lines reorders the help
@@ -20,7 +20,7 @@ together; nothing depends on the old position.
 from gwarchive.commands import structure  # noqa: F401  init, create, mksub
 from gwarchive.commands import move  # noqa: F401  mv, rename, cp, oldify
 from gwarchive.commands import browse  # noqa: F401  list, find
-from gwarchive.commands import agent  # noqa: F401
+from gwarchive.commands import agent  # noqa: F401  agent, approvals
 from gwarchive.commands import upload  # noqa: F401  push, offload
 from gwarchive.commands import download  # noqa: F401  pull, restore
 from gwarchive.commands import stats  # noqa: F401

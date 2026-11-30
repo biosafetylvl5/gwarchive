@@ -1,0 +1,29 @@
+enhancement:
+  - title: "`approvals` lists the agent approvals you have given, and drops the stale ones"
+    description: |
+      `g agent` has recorded an approval for every `.access.toml` you accepted
+      since it was added, and nothing could show you them. `g approvals` does,
+      with what has become of each folder: `live`, `offloaded`, `revoked`
+      (approved once, config since deleted or unreadable), `gone` (folder
+      deleted) or `unknown` (could not be examined).
+
+      `--prune` drops every record under the archive whose folder is gone, and
+      only those: a missing config is a change you should see, not a blank
+      slate. It refuses an archive root that is missing or empty, because an
+      unmounted volume looks record-by-record exactly like an archive whose
+      every folder was deleted. `--forget PATH` drops one record whatever its
+      status, which is the way out of `revoked` -- yes, that config was
+      deleted on purpose. Both take `--dry-run`.
+
+      Its own command rather than a flag on `agent`: neither prune nor forget
+      may run on the launch path, since both clear the record that was about
+      to refuse.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - src/gwarchive/commands/__init__.py
+        - src/gwarchive/options.py
+        - tests/test_agent_cmd.py
+        - tests/test_structure.py

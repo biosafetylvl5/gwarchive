@@ -30,8 +30,11 @@ from gwarchive.naming import CATEGORIES, TOMBSTONE_NAME, folder_prefix
 from gwarchive.options import (
     AgentProfile,
     AgentSelector,
+    ApprovalsForget,
+    ApprovalsPrune,
     ApproveAccess,
     AsJsonReport,
+    AsJsonTable,
     BasePath,
     DryRun,
     ShowPlan,
@@ -41,10 +44,13 @@ from gwarchive.options import (
 )
 from gwarchive.output import (
     caption,
+    console,
     die,
     emit_json,
+    new_table,
     note,
     ok,
+    plural,
     program,
 )
 from gwarchive.paths import parts_below, require_archive, resolve_prefix
@@ -432,3 +438,165 @@ def _report(
         _print_config(text)
     if not launching:
         note("not launching")
+
+
+# ---------------------------------------------------------------------------
+# `approvals` -- the store that `agent` reads, from the outside.
+#
+# Its own command rather than a flag on `agent`, for the reason agentconf
+# states about `prune` and `forget`: neither may run on the launch path,
+# because both clear the record that was about to refuse. Keeping them here
+# but in a separate command keeps that true by construction -- nothing in the
+# launch path can reach them -- while `agent` stays a command that resolves
+# and execs, with every refusal before the exec.
+# ---------------------------------------------------------------------------
+
+_APPROVAL_STYLES = {
+    "live": "green",
+    "offloaded": "dim yellow",
+    "revoked": "yellow",
+    "unknown": "yellow",
+    "gone": "dim",
+}
+
+
+@app.command("approvals")
+def approvals(
+    *,
+    forget: ApprovalsForget = None,
+    prune: ApprovalsPrune = False,
+    dry_run: DryRun = False,
+    as_json: AsJsonTable = False,
+    base_path: BasePath,
+) -> None:
+    """List recorded agent approvals, or drop them.
+
+    With no options this only reads. `--forget` drops one record, named by the
+    path the listing shows, and `--prune` drops every record under the archive
+    whose folder is gone -- which is the only status that is prunable.
+    """
+    if forget is not None and prune:
+        raise die("--forget names one record and --prune finds them; use one.", code=2)
+    if forget is not None:
+        _approvals_forget(forget, dry_run=dry_run, as_json=as_json)
+    elif prune:
+        _approvals_prune(base_path, dry_run=dry_run, as_json=as_json)
+    else:
+        _approvals_list(as_json=as_json)
+
+
+def _approvals_list(*, as_json: bool) -> None:
+    """Every record and what has become of its folder.
+
+    Read-only, so it does not `require_archive`: the store lives outside the
+    archive, and a record whose archive is unreachable is exactly the thing
+    somebody would run this to look at.
+    """
+    records = agentconf.list_approvals()
+    if as_json:
+        emit_json(
+            [
+                {
+                    "folder": str(item.folder),
+                    "status": item.status,
+                    "approved_at": item.approved_at,
+                    "prunable": item.status == "gone",
+                }
+                for item in records
+            ]
+        )
+        return
+    if not records:
+        note(f"No approvals recorded. One is written by:  {program()} agent --approve")
+        return
+
+    table = new_table("Agent Approvals")
+    table.add_column("Status", style="yellow", no_wrap=True)
+    table.add_column("Approved", style="cyan", no_wrap=True)
+    # The stored key in full, not a path shortened against the archive: this
+    # column is what `--forget` takes, and a relative path would resolve
+    # against the cwd instead and quietly match nothing. Last and in its own
+    # column, because a folder name may contain anything -- including the
+    # brackets that would otherwise read as markup.
+    table.add_column("Folder", style="green")
+    for item in records:
+        table.add_row(
+            Text(item.status, style=_APPROVAL_STYLES.get(item.status, "")),
+            Text(item.approved_at or "-"),
+            Text(str(item.folder)),
+        )
+    console.print(table)
+
+    stale = [item for item in records if item.status == "gone"]
+    if stale:
+        caption(f"{plural(len(stale), 'record')} with no folder.  {program()} approvals --prune")
+
+
+def _approvals_forget(selector: str, *, dry_run: bool, as_json: bool) -> None:
+    """Drop one record, named by path.
+
+    Deliberately unconditional, as `agentconf.forget` is: it does not ask
+    whether the folder exists, is offloaded, or still has a config. A person
+    asked. This is the way out of `revoked` -- "yes, I deleted that config on
+    purpose" -- and nothing else offers one.
+    """
+    folder = Path(selector).expanduser()
+    if dry_run:
+        # The same two keys `agentconf.forget` matches: what `approve` wrote
+        # (the resolved path) and the path exactly as given, for a record whose
+        # path no longer resolves to itself.
+        stored = agentconf.read_approvals().keys()
+        found = bool({str(folder.resolve()), str(folder)} & stored)
+        if not as_json:
+            if found:
+                note(f"Would forget the approval for {folder}")
+            else:
+                note(f"No approval recorded for {folder}")
+    else:
+        found = agentconf.forget(folder)
+        if not as_json:
+            if found:
+                ok(f"Forgot the approval for {folder}")
+            else:
+                note(f"No approval recorded for {folder}")
+    if as_json:
+        emit_json({"folder": str(folder), "forgotten": found and not dry_run, "dry_run": dry_run})
+
+
+def _approvals_prune(base_path: Path, *, dry_run: bool, as_json: bool) -> None:
+    """Drop every record under the archive whose folder is gone.
+
+    The empty-root check is here as well as in `agentconf.prune` because that
+    one returns an empty list for "nothing to prune" and for "this archive
+    looks unmounted" alike, and those must not read the same. An unmounted
+    volume record-by-record is indistinguishable from an archive whose every
+    folder was deleted, so it exits 2 rather than reporting a clean sweep.
+    """
+    require_archive(base_path)
+    try:
+        mounted = base_path.resolve(strict=True).is_dir() and any(base_path.iterdir())
+    except OSError:
+        mounted = False
+    if not mounted:
+        raise die(
+            f"{base_path} is empty, so it cannot be told from an archive whose volume is not mounted.",
+            code=2,
+            fix=f"mount it, or use:  {program()} approvals --forget PATH",
+        )
+
+    dropped = agentconf.prune(base_path, dry_run=dry_run)
+    if as_json:
+        emit_json(
+            [
+                {"folder": str(item.folder), "approved_at": item.approved_at, "dry_run": dry_run}
+                for item in dropped
+            ]
+        )
+        return
+    if not dropped:
+        note("Nothing to prune: every recorded folder is still there.")
+        return
+    for item in dropped:
+        caption(f"  {item.folder}")
+    verb = "Would drop" if dry_run else "Dropped"
+    ok(f"{verb} {plural(len(dropped), 'approval')} whose folder is gone.")
