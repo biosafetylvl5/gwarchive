@@ -54,6 +54,7 @@ from gwarchive.output import (
     interactive,
     plural,
     program,
+    refuse_unanswerable_prompt,
     spinner,
     symbol,
     warn,
@@ -480,11 +481,7 @@ def git_setup(*, no_git: bool, force_git: bool, yes: bool, as_json: bool, retry:
     if no_git:
         return None
     if force_git and as_json and not yes:
-        raise die(
-            "--force-git asks before overwriting, and a --json run cannot answer.",
-            code=2,
-            fix=f"{retry} --force-git --json --yes",
-        )
+        raise refuse_unanswerable_prompt("--force-git asks before overwriting", f"{retry} --force-git")
     return load_config()
 
 

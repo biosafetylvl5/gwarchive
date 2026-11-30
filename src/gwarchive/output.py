@@ -202,6 +202,27 @@ def confirm_destructive(summary: Renderable, prompt: str, *, yes: bool) -> bool:
     return typer.confirm(prompt, err=True)
 
 
+def refuse_unanswerable_prompt(what: str, retry: str) -> typer.Exit:
+    """Refuse, rather than ask a question a ``--json`` run cannot answer.
+
+    The counterpart to `confirm_destructive`, and it belongs next to it: that
+    one is where ``--yes`` is honoured once, this one is where ``--json``
+    without ``--yes`` is refused once. A prompt under ``--json`` is worse than
+    it looks -- the panel and the question go to stderr, stdout stays empty,
+    and the caller that was parsing stdout gets a parse error instead of a
+    document, after the run has already exited 1.
+
+    Checked whether or not the prompt would actually fire. `git_setup` records
+    why in its own words: a cron line that only prompts on divergence "would
+    work every night until the first divergence, then lose that night's
+    backup."
+
+    This was reasoned out separately in three commands and missed in the one
+    that deletes local files, so it is one function now.
+    """
+    return die(f"{what}, and a --json run cannot answer.", code=2, fix=f"{retry} --json --yes")
+
+
 def new_table(title: str | Text | None = None) -> Table:
     """Tables recede: one dim rule under the header, no vertical rules.
 

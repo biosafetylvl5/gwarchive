@@ -1640,3 +1640,61 @@ def test_offload_refuses_a_folder_with_an_unsupported_member(
     res = run("offload", "P1", "--remote", "nas:archive", "--dry-run", "--path", archive)
     assert res.exit_code == 1
     assert "link.txt" in res.stderr
+
+
+# ---------------------------------------------------------------------------
+# A prompt a --json run cannot answer
+#
+# `--json` owns stdout, so a confirmation under it is worse than it looks: the
+# panel and the question go to stderr, stdout stays empty, and the caller
+# parsing stdout gets a parse error after the run has already exited 1. The
+# rule was reasoned out in `pull`/`restore` and again in `--force-git`, and
+# missed in the one command that deletes local files.
+# ---------------------------------------------------------------------------
+
+
+def test_offload_json_without_yes_refuses_instead_of_prompting(
+    archive: Path,
+    rclone: Callable[..., list[list[str]]],
+) -> None:
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "data.bin").write_bytes(b"hello world")
+
+    res = run("offload", "P1", "--remote", "nas:archive", "--json", "--path", archive)
+
+    assert res.exit_code == 2
+    assert res.stdout.strip() == ""  # nothing a consumer could choke on
+    assert "cannot answer" in res.stderr
+    assert "--json --yes" in res.stderr
+    assert calls == []  # refused before any transfer
+    assert (folder / "data.bin").exists()  # and before any delete
+
+
+def test_offload_json_with_yes_still_works(
+    archive: Path,
+    rclone: Callable[..., list[list[str]]],
+) -> None:
+    """The guard tightened around the unanswerable case, not around --json."""
+    rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    (archive / "Project" / "P0001 Alpha" / "data.bin").write_bytes(b"hello world")
+
+    res = run("offload", "P1", "--remote", "nas:archive", "--json", "--yes", "--path", archive)
+    assert res.exit_code == 0
+    assert json.loads(res.stdout)  # a document, not a prompt
+
+
+def test_offload_json_dry_run_is_unaffected(
+    archive: Path,
+    rclone: Callable[..., list[list[str]]],
+) -> None:
+    """A dry run never prompts, so it never had the problem."""
+    rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    (archive / "Project" / "P0001 Alpha" / "data.bin").write_bytes(b"hello world")
+
+    res = run("offload", "P1", "--remote", "nas:archive", "--json", "--dry-run", "--path", archive)
+    assert res.exit_code == 0
+    assert json.loads(res.stdout)

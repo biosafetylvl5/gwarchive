@@ -37,6 +37,7 @@ from gwarchive.output import (
     ok,
     plural,
     program,
+    refuse_unanswerable_prompt,
     remote_message,
     symbol,
     warn,
@@ -214,10 +215,9 @@ def fetch_folders(
     if overwrite_targets and not dry_run:
         if as_json:
             if not yes:
-                raise die(
-                    "Refusing to overwrite local files under --json without --yes.",
-                    code=2,
-                    fix=f"{program()} {command} {selector} --json --yes",
+                raise refuse_unanswerable_prompt(
+                    f"{command} asks before overwriting local files",
+                    f"{program()} {command} {selector}",
                 )
         elif not confirm_destructive(
             overwrite_summary(overwrite_targets, base_path), f"Proceed with {command}?", yes=yes

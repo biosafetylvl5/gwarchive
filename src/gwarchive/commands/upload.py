@@ -53,6 +53,7 @@ from gwarchive.output import (
     ok,
     plural,
     program,
+    refuse_unanswerable_prompt,
     symbol,
     warn,
 )
@@ -466,6 +467,8 @@ def offload(
         ensure_scratch_space(scratch, Path(tempfile.gettempdir()))
 
     if not dry_run:
+        if as_json and not yes:
+            raise refuse_unanswerable_prompt("offload asks before deleting local files", retry)
         summary = offload_summary(
             measured, remotes, base_path, codec, scratch=scratch, git_lines=git_summary_lines(run)
         )
