@@ -1,0 +1,24 @@
+bug fix:
+  - title: "`offload --json` refuses instead of asking a question it cannot hear"
+    description: |
+      `offload --json` drew its confirmation panel and waited for a keypress.
+      The panel and the prompt go to stderr, so stdout stayed empty and a
+      caller parsing it got a parse error rather than a document -- after the
+      run had already exited 1. It now exits 2 with the `--json --yes` retry,
+      before any transfer and before any delete.
+
+      The rule is not new: `pull`/`restore` refuse the same way before
+      overwriting local files, and `--force-git` refuses before overwriting a
+      ref. It was worked out separately in both and missed in the one command
+      that deletes. All three now call `refuse_unanswerable_prompt`, which
+      sits beside `confirm_destructive` -- one place honours `--yes`, one
+      place refuses `--json` without it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/output.py
+        - src/gwarchive/commands/upload.py
+        - src/gwarchive/commands/download.py
+        - src/gwarchive/sync.py
+        - tests/test_push_offload.py
