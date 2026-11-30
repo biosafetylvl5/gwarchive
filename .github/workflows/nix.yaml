@@ -1,0 +1,91 @@
+# `nix build`, which until now nothing ran.
+#
+# AGENTS.md has said "No CI job runs nix, so run `nix build` after adding,
+# moving or deleting anything at the top level" since the flake grew its
+# allowlist. That instruction is correct and was not enough: the build was
+# broken for weeks and nothing reported it, because the only thing that runs
+# the suite with the Nix store on PATH was the one thing nobody runs
+# automatically. It took a `darwin-rebuild switch` failing on a machine that
+# consumes this flake to notice.
+#
+# The repo prefers a pytest check to a CI check, for the good reason that
+# pytest runs everywhere. This is one of the cases where that is not
+# available: what broke was tests asserting things true of macOS and false in
+# the build sandbox -- a global `shutil.which` patch that assumed
+# /usr/bin/git, and three assertions on a basename that is "echo" on macOS and
+# "coreutils" in nixpkgs, which ships bin/echo as a symlink to the multi-call
+# binary. No test can assert "this suite does not assume its own platform"
+# from inside that platform. Running it somewhere else is the whole check.
+#
+# Two legs, because the flake covers three systems and each leg only proves
+# its own:
+#
+#   x86_64-linux    the cheap one, and the one that catches macOS assumptions
+#   aarch64-darwin  what `nix run github:biosafetylvl5/gwarchive` is actually
+#                   run on, and what a nix-darwin host builds when it consumes
+#                   this flake -- the failure mode that prompted this file
+#
+# aarch64-linux is left out: no free runner, and nothing so far has broken on
+# one Linux architecture and not the other.
+#
+# `--no-update-lock-file` is the same guarantee UV_LOCKED gives the pytest
+# matrix, for the reason spelled out in tests.yaml: it fails when flake.lock
+# no longer matches flake.nix, rather than quietly resolving something newer
+# and testing a tree nobody has. Spelled this way because `nix build --locked`
+# is not a flag -- Nix 2.35 answers "unrecognised flag '--locked'" -- and a
+# wrong flag here fails the job, loudly, which is at least the good direction.
+name: Nix
+
+on:
+  push:
+    branches: 'main'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: nix build (${{ matrix.system }})
+    runs-on: ${{ matrix.runner }}
+    # Cold, this installs Nix and realises the whole Python closure from
+    # cache.nixos.org before it compiles anything of ours. Ten minutes is the
+    # figure the rest of the workflows use and it is not enough here.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            system: x86_64-linux
+          - runner: macos-latest
+            system: aarch64-darwin
+    steps:
+      - uses: actions/checkout@v7
+
+      # A floating major, like actions/checkout above and unlike
+      # astral-sh/setup-uv elsewhere: this action does publish one.
+      - uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      # The package build runs the full suite through pytestCheckHook, so this
+      # single step is also a test leg -- on an interpreter and a PATH no
+      # other job provides.
+      - name: Build the package, which runs the suite
+        run: nix build --no-update-lock-file --print-build-logs
+
+      # The allowlist in flake.nix is a `lib.fileset.unions`, not the whole
+      # tree. A listed path that no longer exists fails evaluation outright,
+      # which the step above catches; a file a test needs but nobody listed
+      # fails the suite, which it also catches. This last line catches neither
+      # of those and one thing they miss: an artifact that builds and then
+      # cannot start.
+      - name: The built binary is not dead on arrival
+        run: ./result/bin/gwarchive --version
