@@ -17,19 +17,31 @@ def test_version_flag(archive: Path) -> None:
     assert result.stdout.strip() == f"gwarchive {gwarchive.__version__}"
 
 
-def test_cd_on_an_ambiguous_prefix_fails_silently(archive: Path, duplicates: None) -> None:
-    """cd must stay quiet -- its stdout is substituted into a shell command."""
+def test_cd_keeps_stdout_clean_on_an_ambiguous_prefix(archive: Path, duplicates: None) -> None:
+    """cd's STDOUT is substituted into a shell command, so a failure must not
+    put anything there. stderr is not substituted, and the message belongs on
+    it: every wrapper reads only the exit status, so without one a mistyped
+    prefix is a prompt that comes back unchanged and says nothing."""
     result = run("cd", "A1", "--path", archive)
     assert result.exit_code == 1
     assert result.stdout.strip() == ""
-    assert result.stderr.strip() == ""
+    assert result.stderr.strip() != ""
 
 
-def test_cd_is_silent_on_a_missing_prefix(archive: Path) -> None:
+def test_cd_reports_a_missing_prefix_on_stderr(archive: Path) -> None:
     result = run("cd", "P9", "--path", archive)
     assert result.exit_code == 1
     assert result.stdout.strip() == ""
-    assert result.stderr.strip() == ""
+    assert result.stderr.strip() != ""
+
+
+def test_cd_names_the_prefix_it_normalised_to(archive: Path) -> None:
+    """The short forms are the point of the feature and the thing that hides
+    the miss: `p1` means P0001, and being told "no folder found with prefix
+    p1" would leave you looking for the wrong name."""
+    result = run("cd", "p1", "--path", archive)
+    assert result.exit_code == 1
+    assert "P0001" in result.stderr
 
 
 def test_list_function_is_not_named_list() -> None:
