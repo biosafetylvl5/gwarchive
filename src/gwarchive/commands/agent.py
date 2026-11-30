@@ -24,9 +24,9 @@ from pathlib import Path
 import typer
 from rich.text import Text
 
-from gwarchive import agentconf, external
+from gwarchive import agentconf, external, output
 from gwarchive.agentconf import ACCESS_NAME, USER_CONFIG_NAME, ConfigError
-from gwarchive.naming import CATEGORIES, folder_prefix
+from gwarchive.naming import CATEGORIES, TOMBSTONE_NAME, folder_prefix
 from gwarchive.options import (
     AgentProfile,
     AgentSelector,
@@ -48,7 +48,7 @@ from gwarchive.output import (
     program,
 )
 from gwarchive.paths import parts_below, require_archive, resolve_prefix
-from gwarchive.tombstone import is_offloaded
+from gwarchive.tombstone import is_offloaded, read_tombstone_state
 
 # What a folder config in each state means for a launch. `foreign` is absent
 # on purpose: a file that is not ours must not even be mentioned, or every
@@ -125,9 +125,36 @@ def _shared_paths(selectors: list[str] | None, base_path: Path) -> list[str]:
     """
     out = []
     for selector in selectors or []:
-        found = resolve_prefix(selector, base_path)
+        candidate = Path(selector).expanduser()
+        if candidate.is_dir():
+            # A path, as the folder selector already accepts -- but it has to
+            # be INSIDE the archive. Decided rather than left open: the value
+            # of this vocabulary is that a grant is a folder someone can name
+            # and audit, and `--with /` would end that quietly. The error says
+            # which rule was broken, instead of the misleading "no folder
+            # matches" a path used to get.
+            if parts_below(candidate.resolve(), base_path) is None:
+                raise die(
+                    f"cannot share {selector}: it is outside the archive",
+                    code=2,
+                    fix="shares name folders in the archive; copy what the agent needs into one",
+                )
+            found: Path | None = candidate.resolve()
+        else:
+            # quiet: resolve_prefix prints its own miss, and a second message
+            # made one typo report the same failure twice in different words
+            # -- the duplication already fixed for the folder selector.
+            found = resolve_prefix(selector, base_path, quiet=True)
         if not found:
             raise die(f"cannot share {selector!r}: no folder matches", code=2)
+        if is_offloaded(found):
+            # Showing an agent an emptied tombstone directory is worse than
+            # refusing: it looks like a folder whose contents you deleted.
+            raise die(
+                f"cannot share {found.name}: it is offloaded",
+                code=2,
+                fix=f"{program()} restore {folder_prefix(found.name) or found.name}",
+            )
         out.append(str(found.absolute()))
     return out
 
@@ -172,6 +199,13 @@ def agent(
     require_archive(base_path)
     folder, category = _folder_for(selector, base_path)
 
+    tomb_state, _ = read_tombstone_state(folder)
+    if tomb_state in ("corrupt", "not-object"):
+        # `is_offloaded` reads a corrupt tombstone as NOT offloaded, so the
+        # agent would launch into a folder that push, offload, pull and
+        # restore all refuse. Better to say so than to hand it a folder whose
+        # state nothing else agrees about.
+        raise die(f"{TOMBSTONE_NAME} in {folder.name} is unreadable", code=2)
     if is_offloaded(folder):
         raise die(
             f"{folder.name} is offloaded; its files are on the remote",
@@ -193,7 +227,14 @@ def agent(
     # file existing, so without this an unrelated `.access.toml` -- a foreign
     # one, which we ignore entirely -- would still demand approval for
     # something that has no effect on the launch.
-    approval = agentconf.approval_state(folder, text) if state == "ok" else "absent"
+    # Always asked, not only when the config parses. A config that was
+    # approved and has since been deleted, mangled or replaced by something
+    # unrecognisable is a CHANGE -- gating on `state == "ok"` meant deleting
+    # the file was the one edit that needed no approval.
+    approval = agentconf.approval_state(folder, text)
+    if state == "foreign" and approval == "unapproved":
+        # Never ours and never approved: there is nothing to approve.
+        approval = "absent"
 
     if approve:
         # Deliberately AFTER the refusals above: approving used to run first,
@@ -202,26 +243,44 @@ def agent(
         # the approvals store.
         if state != "ok" or text is None:
             raise die(f"nothing to approve: {ACCESS_NAME} is {state}", code=2)
-        _print_config(text)
         if dry_run or as_json:
             # --approve is a write. --dry-run must not perform it, and --json
-            # owns stdout, so there is nowhere to print what is being approved.
-            note("not approving")
-            return
+            # owns stdout -- so this prints NOTHING there and exits non-zero,
+            # rather than emitting prose into a JSON stream and claiming
+            # success for a write it did not do.
+            raise die(
+                "--approve cannot be combined with --dry-run or --json",
+                code=2,
+                fix=f"{program()} agent {selector or ''} --show   # then --approve".replace("  ", " "),
+            )
+        # `output.QUIET`, not a from-import: the root callback writes that
+        # module global at runtime, so a name bound at import time is the
+        # value it had before any flag was parsed -- always False.
+        if output.QUIET:
+            # Approving is a human reading the thing once, so there is no
+            # quiet version of it. --quiet used to silence the contents and
+            # record the approval anyway, which is the one outcome the whole
+            # mechanism exists to prevent.
+            raise die("--approve cannot be combined with --quiet", code=2)
+        _print_config(text)
         agentconf.approve(folder, text)
         ok(f"Approved {ACCESS_NAME} in {folder.name}")
         return
 
-    if approval in ("unapproved", "stale") and not show:
-        if approval == "stale":
+    if approval in ("unapproved", "stale", "revoked") and not show:
+        if approval == "stale" and not as_json:
             # What changed, not merely that something did. A one-line flip from
-            # one profile to another is easy to miss on re-approval.
+            # one profile to another is easy to miss on re-approval. Suppressed
+            # under --json, which owns stdout.
             for line in agentconf.approval_diff(folder, text):
                 note(Text(f"  {line.rstrip()}"))
+        reason = {
+            "unapproved": f"{ACCESS_NAME} in {folder.name} has not been approved",
+            "stale": f"{ACCESS_NAME} in {folder.name} changed since it was approved",
+            "revoked": f"the approved {ACCESS_NAME} in {folder.name} is gone or unreadable",
+        }[approval]
         raise die(
-            f"{ACCESS_NAME} in {folder.name} has not been approved"
-            if approval == "unapproved"
-            else f"{ACCESS_NAME} in {folder.name} changed since it was approved",
+            reason,
             code=2,
             fix=f"{program()} agent {selector or ''} --show   # then --approve".replace("  ", " "),
         )
@@ -229,6 +288,17 @@ def agent(
     user_state, user_data = agentconf.read_user_config()
     if user_state == "corrupt":
         raise die(f"{agentconf.user_config_path()} is not readable as TOML", code=2)
+    if user_state == "absent":
+        # Refusing, not falling back to $SHELL. Decided rather than left open:
+        # a shell that appears where an agent was asked for reads as a broken
+        # launch, and the whole command is about being explicit regarding what
+        # runs. But a first run should say what to write, not only that
+        # something is missing.
+        raise die(
+            f"no {agentconf.USER_CONFIG_NAME}: there are no profiles to launch",
+            code=2,
+            fix=f"write {agentconf.user_config_path()} -- see README.md, 'Agents'",
+        )
     user_data = user_data or {}
 
     try:
@@ -277,6 +347,12 @@ def agent(
     # PATH entry -- `bin`, `./node_modules/.bin`, an empty element -- would
     # then resolve inside the agent-writable folder, and a planted binary wins.
     resolved = shutil.which(argv[0])
+    if resolved is not None:
+        # which() returns the PATH entry that matched, so a relative entry --
+        # `bin`, `.`, an empty element -- comes back relative, and run_agent
+        # chdirs into the folder before exec. Resolving against the CURRENT
+        # directory here is what makes the earlier fix actually hold.
+        resolved = str(Path(resolved).resolve())
     if resolved is None:
         raise die(
             f"{argv[0]} is not on your PATH",

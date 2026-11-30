@@ -22,7 +22,7 @@ src/gwarchive/
     tarball.py      codecs, tar streaming, hashing, the version index    SEAM
     gitrepo.py      a folder's repositories: discovery, naming, push
     sync.py         staging, scratch space, retention, target resolution
-    options.py      the Typer app, the root callback, 24 Annotated aliases
+    options.py      the Typer app, the root callback, 27 Annotated aliases
     commands/       structure, move, browse, agent, upload, download, stats,
                     verify, shell -- and an __init__ whose import ORDER matters
 ```
@@ -57,15 +57,15 @@ changing either.
 
 **1. Imports point downward.** A module may import its own layer or below.
 
-| Layer | Modules                                                  |
-| ----- | -------------------------------------------------------- |
-| 0     | `naming`, `clock`, `__init__`                            |
-| 1     | `output`                                                 |
-| 2     | `paths`, `tombstone`, `external`, `forge`, `agentconf`   |
-| 3     | `destination`, `tarball`, `gitrepo`                      |
-| 4     | `sync`, `options`                                        |
-| 5     | `commands/*`                                             |
-| 6     | `__main__`                                               |
+| Layer | Modules                                                |
+| ----- | ------------------------------------------------------ |
+| 0     | `naming`, `clock`, `__init__`                          |
+| 1     | `output`                                               |
+| 2     | `paths`, `tombstone`, `external`, `forge`, `agentconf` |
+| 3     | `destination`, `tarball`, `gitrepo`                    |
+| 4     | `sync`, `options`                                      |
+| 5     | `commands/*`                                           |
+| 6     | `__main__`                                             |
 
 `output` is layer 1 because everything calls `die()` on it. The guard parses
 imports with `ast`; a text search misfires on strings like `naming.py`'s
@@ -177,6 +177,104 @@ behind by the delete as a leftover. Pre-flight is read-only and runs git with
 is `unknown`, refused like `diverged`, because fetching would write into a
 repository about to be offloaded. The push sends pre-flight's shas, not ref
 names.
+
+## Agents
+
+`g agent` reads configuration and executes what it names. Two files: yours at
+`$XDG_CONFIG_HOME/gwarchive/agents.toml`, and a folder's `.access.toml`.
+
+**The folder half lives where a launched agent can write.** That is the whole
+threat model. If a folder could name the command, any agent with write access
+to its own project could have arbitrary argv executed as you, outside whatever
+confined it, on the next launch. So keys split by capability, and
+`agentconf.py` is where that is enforced:
+
+| Kind        | Read from                     | Keys                                                    |
+| ----------- | ----------------------------- | ------------------------------------------------------- |
+| executable  | `agents.toml` only            | `command`, `env`, `share_args`, `share_rw_args`, `exec` |
+| declarative | either                        | `profile`, `share`, `share_rw`                          |
+| opt-in      | either, if the profile allows | `args`                                                  |
+
+`read_access` REFUSES a folder file that oversteps rather than dropping the
+key, so its author is not left believing it took effect. A file with none of
+our declarative keys is `foreign` and treated as absent: the name is ordinary
+and unreserved, so another tool's file must not break the command.
+
+**`.access.toml` is deliberately outside the `.gwarchive-*` namespace.**
+Members of that namespace are stripped by three independent mechanisms —
+`RCLONE_EXCLUDES`, the tar member filter, and the staging walk — and this file
+is meant to travel with its folder. `tests/test_agent_roundtrip.py` has one
+test per mechanism. Renaming it into that namespace would silently stop it
+syncing, and only on someone else's machine.
+
+Because it travels, it may have been written elsewhere, so **approvals are not
+optional**. States are `absent` / `unapproved` / `stale` / `revoked` / `ok`.
+`revoked` is the one that is easy to miss: a config that was approved and has
+since been deleted or made unreadable is a CHANGE, not a blank slate —
+without it, deleting the file was the one edit needing no approval. The store
+lives outside the archive, or it would be writable by what it constrains and
+would sync.
+
+**A record is pruned only when its FOLDER is gone, never when its config is.**
+The store is keyed by absolute path, so a deleted folder and the old name of a
+moved one leave records behind; `agentconf.prune(root)` drops those and
+`agentconf.forget(folder)` drops one on request. "No `.access.toml`" is not a
+reason, twice over: an offloaded folder has had its config removed and
+`g pull` brings it back, and a record without a config is `revoked` — drop
+the record and the refusal becomes `absent`, which launches. `prune` also
+refuses a root that is missing or EMPTY, because an unmounted archive looks
+like one whose every folder was deleted. Neither may run on the launch path:
+both clear the record that was about to refuse. `list_approvals` classifies
+each record (`live` / `offloaded` / `revoked` / `gone` / `unknown`) and only
+`gone` is prunable. No command calls these yet.
+
+**`.access.toml` is opened once, and everything is asked of that descriptor**
+(`_read_access_file`): `O_NOFOLLOW` refuses a symlink in the open itself,
+`fstat` supplies the type and the mode, and the text is read from the same
+descriptor. Do not put a `Path.is_file()` or `is_symlink()` back in front of
+it — a check of the NAME describes whatever the name pointed at then, in a
+directory the agent can write. `O_NONBLOCK` is there for a FIFO of that name,
+which would otherwise hang every launch in the folder.
+
+Three rules the command keeps, each of which has already been broken once:
+
+- **`--json` resolves without launching.** An agent would write over the JSON
+  the moment it started. For the same reason the stale diff is suppressed
+  there, and `--approve` refuses `--json` and `--quiet` outright rather than
+  approving something nobody saw.
+- **Every refusal happens before the exec**, cheapest first, because
+  `run_agent` replaces the process and nothing after it runs.
+- **Resolve the binary to an ABSOLUTE path before handing it over.**
+  `run_agent` chdirs into the folder, so a bare name — or a relative result
+  from `shutil.which`, which returns the PATH entry that matched — re-resolves
+  inside a directory the agent can write.
+
+`gwarchive` is deliberately absent from `allowedPackages`: it resolves
+`GWARCHIVE_BASE` first, so every scanning command dies inside the sandbox.
+`/tmp` is not an `rwDir` either — seatbelt matches resolved paths and `/tmp`
+is a symlink, so declaring it grants nothing.
+
+Three questions this feature left open, now decided:
+
+- **`--with` takes a path, but it must be inside the archive.** A path is
+  accepted because the folder selector already takes one and the inconsistency
+  was just a worse error message. It is bounded to the archive because the
+  value of this vocabulary is that a grant is a folder somebody can name and
+  audit, and `--with /` would end that quietly.
+- **No per-profile `cwd`.** A profile could name where to start the agent, but
+  that decouples where it runs from what was granted, and those being the same
+  thing is the point. `{folder}` covers what is in sight; nothing has wanted
+  the other yet.
+- **No config anywhere refuses; it does not fall back to `$SHELL`.** A shell
+  appearing where an agent was asked for reads as a broken launch, and this
+  command is about being explicit regarding what runs. The refusal names the
+  file to write, because a first run should not have to guess.
+
+**`conftest.never_really_exec` is load-bearing.** Without it a command test
+that reaches a launch calls the real `os.execvpe`, which REPLACES the pytest
+process; `echo` exits 0, so the run looks like a pass with a few dots and no
+summary. The suite went green with the approval gate broken that way. Tests
+that mean to observe a launch patch `external.run_agent`, which shadows it.
 
 ## Testing
 

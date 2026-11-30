@@ -41,10 +41,12 @@ reads it.
 
 import contextlib
 import difflib
+import errno
 import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 import tomllib
 from collections.abc import Mapping, Sequence
@@ -52,6 +54,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from gwarchive import clock
+from gwarchive.tombstone import is_offloaded
 
 ACCESS_NAME = ".access.toml"
 """The per-folder file. Travels with the folder; see the module docstring."""
@@ -184,22 +187,94 @@ def read_user_config(path: Path | None = None) -> tuple[str, dict[str, object] |
     return _load(path if path is not None else user_config_path())
 
 
-def _unsafe_reason(path: Path) -> str | None:
-    """Why this file must not be trusted, or None.
+# Both are spelled through getattr because neither flag exists on Windows, and
+# `os.O_NOFOLLOW` there is an AttributeError at IMPORT -- of a module the whole
+# command tree loads, so every command would die over a flag one of them uses.
+# Zero is the identity for `|`, and `_read_access_file` says what it does
+# instead when the flag is missing.
+_NOFOLLOW: int = getattr(os, "O_NOFOLLOW", 0)
+_NONBLOCK: int = getattr(os, "O_NONBLOCK", 0)
 
-    Both checks are cheap and close the dull attacks. A symlink is refused
-    outright rather than resolved: following one would let a folder point at a
-    file outside itself and have its contents treated as that folder's wishes.
+_SYMLINK_ERRNOS = frozenset({errno.ELOOP, errno.EMLINK})
+"""What ``O_NOFOLLOW`` raises on a symlink: ELOOP on Linux and macOS, EMLINK on the BSDs."""
+
+
+def _read_access_file(folder: Path) -> tuple[str, str | None]:
+    """The folder config's text, through ONE descriptor: ``absent`` / ``unsafe`` / ``corrupt`` / ``ok``.
+
+    Text comes back only with ``ok``. It is the raw text, not the parsed table:
+    a comment is content a human should be shown again if it changes, and
+    hashing the parse would call a rewritten comment identical.
+
+    Everything asked about the file is asked of the descriptor, and that is the
+    point of this function. It used to be `is_file()`, then `is_symlink()`,
+    then `stat()`, then `read_text()` -- four separate looks at a NAME, in a
+    directory the launched agent can write. Between any two of them the name
+    could be pointed somewhere else, so "it is not a symlink" and "it is not
+    group-writable" described a file that was not necessarily the one read. The
+    damage was bounded, because the bytes read were still the bytes hashed and
+    approved, but the symlink refusal was advisory: swap a regular file for a
+    link after the check and the link was followed, and a folder got to speak
+    for a file outside itself. An open descriptor cannot be re-pointed, so the
+    mode that is checked, the type that is checked and the bytes that are
+    returned now all belong to one file.
+
+    Three details, each of which is a state this function must not get wrong:
+
+    ``O_NOFOLLOW`` makes the kernel refuse a symlink in the same call that would
+    have followed it. That refusal is ELOOP (EMLINK on the BSDs), which is an
+    OSError like any other -- caught generically it would read as ``corrupt``
+    and tell the user their TOML is broken. It is ``unsafe``. A DANGLING link
+    is ``unsafe`` too, where it used to be ``absent``: telling the two apart
+    takes a second look at the name, which is the thing being removed.
+
+    ``O_NONBLOCK`` is for a FIFO. Opening one read-only blocks until a writer
+    turns up, so `mkfifo .access.toml` -- one line, from inside the folder --
+    would hang every `g agent` there forever. `is_file()` used to turn a FIFO
+    away before any open; now the open comes first, so it must not block. On a
+    regular file the flag does nothing.
+
+    The descriptor is a plain int until `fstat` has called it a regular file.
+    `os.fdopen` on a directory raises, and for a descriptor it was handed it
+    does NOT close it on the way out, so wrapping first would leak one per
+    launch in a folder holding a directory of this name.
+
+    Only the final path component is protected: `O_NOFOLLOW` says nothing about
+    a symlinked parent. That is the right boundary -- the folder is whatever
+    the command resolved, and the question here is what that folder says.
     """
-    if path.is_symlink():
-        return "it is a symlink"
+    path = folder / ACCESS_NAME
+    if not _NOFOLLOW and path.is_symlink():
+        # No O_NOFOLLOW (Windows). The advisory check is all there is, and
+        # advisory beats following every link without a word.
+        return "unsafe", None
     try:
-        mode = path.stat().st_mode
-    except OSError:  # pragma: no cover -- is_file() already succeeded
-        return "it could not be read"
-    if mode & 0o022:
-        return "it is writable by group or other"
-    return None
+        fd = os.open(path, os.O_RDONLY | _NOFOLLOW | _NONBLOCK)
+    except (FileNotFoundError, NotADirectoryError):
+        return "absent", None
+    except OSError as exc:
+        # Anything else means something IS there and cannot be read -- a file
+        # with no read bit, most often. That was `corrupt` before, and a
+        # refusal is the right answer to "present but unreadable".
+        return ("unsafe" if exc.errno in _SYMLINK_ERRNOS else "corrupt"), None
+    try:
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode):
+            # A directory, a FIFO, a device: not a config, same as before.
+            return "absent", None
+        if mode & 0o022:
+            # Group- or other-writable. Checked BEFORE the read, as it always
+            # was, so a writable file is unsafe whatever it contains.
+            return "unsafe", None
+        # Text mode with universal newlines, exactly what `read_text` did:
+        # every approval already on disk is a digest of text read that way.
+        with os.fdopen(fd, encoding="utf-8", closefd=False) as handle:
+            return "ok", handle.read()
+    except (ValueError, OSError):
+        # ValueError covers UnicodeDecodeError: bytes that are not UTF-8.
+        return "corrupt", None
+    finally:
+        os.close(fd)
 
 
 def read_access(folder: Path) -> tuple[str, Access | None, str | None]:
@@ -221,19 +296,19 @@ def read_access(folder: Path) -> tuple[str, Access | None, str | None]:
     A file carrying executable keys and nothing else is ``foreign``: not ours,
     so never read, so it grants nothing.
     """
-    path = folder / ACCESS_NAME
-    if not path.is_file():
-        return "absent", None, None
-    if _unsafe_reason(path) is not None:
-        return "unsafe", None, None
     # ONE read. The bytes parsed here are the bytes the caller hands to
     # `approval_state`, so the file cannot be one thing when it is checked and
     # another when it is used. Re-reading in each function left exactly that
     # gap, and a process with write access to the folder -- an agent already
-    # running in it -- could sit in the middle of it.
-    text = _access_text(path.parent)
-    if text is None:  # pragma: no cover -- is_file() just succeeded
-        return "absent", None, None
+    # running in it -- could sit in the middle of it. `_read_access_file`
+    # closes the same gap one level down, between the checks and the read.
+    state, text = _read_access_file(folder)
+    if text is None:
+        # `corrupt` here is bytes that do not decode. NOT "absent": something
+        # is there. Reading that as absent made a file of random bytes
+        # silently equivalent to no file at all, while `_load` called the same
+        # case corrupt.
+        return state, None, None
     try:
         data: dict[str, object] = tomllib.loads(text)
     except ValueError:
@@ -261,7 +336,9 @@ def read_access(folder: Path) -> tuple[str, Access | None, str | None]:
 def default_profile_name(data: Mapping[str, object]) -> str | None:
     """The user config's ``default``, if it names one."""
     value = data.get("default")
-    return value if isinstance(value, str) else None
+    if value is not None and not isinstance(value, str):
+        raise ConfigError("'default' must be a string")
+    return value
 
 
 def select_profile(data: Mapping[str, object], name: str) -> Profile:
@@ -327,7 +404,9 @@ def resolve(
     """
     chosen = profile or (access.profile if access else None) or default_profile_name(user)
     if not chosen:
-        raise ConfigError("no profile given, none set in .access.toml, and no 'default' in agents.toml")
+        raise ConfigError(
+            f"no profile to launch: none given, none in {ACCESS_NAME}, and no 'default' in {USER_CONFIG_NAME}"
+        )
     folder = access or Access()
     return Resolution(
         profile_name=chosen,
@@ -450,34 +529,24 @@ def read_approvals(store: Path | None = None) -> dict[str, dict[str, str]]:
     }
 
 
-def _access_text(folder: Path) -> str | None:
-    """The folder config's raw bytes as text, or None if unreadable.
-
-    Raw text, not the parsed table: a comment is content a human should be
-    shown again if it changes, and hashing the parse would call a rewritten
-    comment identical.
-    """
-    path = folder / ACCESS_NAME
-    if not path.is_file():
-        return None
-    try:
-        return path.read_text(encoding="utf-8")
-    except (ValueError, OSError):
-        return None
-
-
 def approval_state(folder: Path, text: str | None, store: Path | None = None) -> str:
-    """``absent`` / ``unapproved`` / ``stale`` / ``ok`` for a folder's config.
+    """``absent`` / ``unapproved`` / ``stale`` / ``revoked`` / ``ok``.
 
     Keyed on the folder's absolute path AND the content digest. The path half
     has a consequence worth knowing: `g mv` moves a folder, so its approval
     does not follow it and the next launch asks again. That is the honest
     reading -- the same config in a different place is a different grant -- but
     it is friction in an archive where renaming is routine.
+
+    ``revoked`` is the case approval-on-change first missed: a config that was
+    approved and has since been DELETED or made unreadable. Reading that as
+    ``absent`` treated it as a blank slate, so removing the file fell back to
+    the user's default profile with no prompt -- a profile the folder never
+    chose and nobody approved for it. Disappearing is a change like any other.
     """
-    if text is None:
-        return "absent"
     record = read_approvals(store).get(str(folder.resolve()))
+    if text is None:
+        return "revoked" if record else "absent"
     if record is None:
         return "unapproved"
     return "ok" if record.get("digest") == digest(text) else "stale"
@@ -506,9 +575,7 @@ def approval_diff(folder: Path, text: str | None, store: Path | None = None) -> 
 def approve(folder: Path, text: str | None, store: Path | None = None) -> None:
     """Record the folder's config as read and accepted.
 
-    Written atomically and 0600: a half-written store reads as corrupt, which
-    fails closed and would make every folder ask again, and the file records
-    which folders you work in.
+    The store is rewritten whole; see `_write_approvals` for how.
     """
     if text is None:
         raise ConfigError(f"no {ACCESS_NAME} in {folder}")
@@ -520,6 +587,26 @@ def approve(folder: Path, text: str | None, store: Path | None = None) -> None:
         "approved_at": clock.now_stamp(),
         "content": text,
     }
+    _write_approvals(path, records)
+
+
+def _write_approvals(path: Path, records: Mapping[str, Mapping[str, str]]) -> None:
+    """Replace the store with `records`, atomically and 0600.
+
+    Atomic because a half-written store reads as corrupt, which fails closed
+    and would make every folder ask again. 0600 because the file records which
+    folders you work in, and the full text of what each one asked for.
+
+    One writer for `approve`, `forget` and `prune`: three copies of this would
+    be three places for the mode or the fsync to go missing, and only the copy
+    in `approve` has a test looking at the mode.
+
+    Every caller reads, changes and rewrites the whole mapping, and nothing
+    locks it. Two at once -- an `approve` in one terminal during a `prune` in
+    another -- and the later write wins; the loser's approval is asked for
+    again, or its stale record survives until the next prune. Both are the
+    safe direction, which is why there is no lock.
+    """
     fd, tmp_name = tempfile.mkstemp(prefix=f".{APPROVALS_NAME}.tmp-", dir=path.parent)
     try:
         os.fchmod(fd, 0o600)
@@ -532,3 +619,178 @@ def approve(folder: Path, text: str | None, store: Path | None = None) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp_name)
         raise
+
+
+# ---------------------------------------------------------------------------
+# Pruning
+#
+# Nothing used to remove a record. The store is keyed by absolute path, so
+# every folder that was deleted, and every one `g mv` or `g rename` touched,
+# left its old entry behind for good -- each holding the full text of a config
+# and the name of a folder you once worked in.
+#
+# There are three things one could prune on, and only one of them is safe.
+#
+#   the folder is gone        SAFE. Nothing at that path can be launched, so
+#                             the record constrains nothing. `prune` does this.
+#
+#   the folder has no config  UNSAFE, for two separate reasons.
+#                             (1) An OFFLOADED folder still exists and has had
+#                             its contents removed, `.access.toml` among them.
+#                             `g pull` brings them back byte for byte, and the
+#                             approval should be waiting; dropped, the folder
+#                             you approved last month asks again after a
+#                             round trip that changed nothing.
+#                             (2) A record with no config is `revoked`, and
+#                             that is a REFUSAL (see `approval_state`).
+#                             Dropping the record turns it into `absent`, which
+#                             launches on the default profile with no prompt.
+#                             Pruning on this would be an automatic way to
+#                             undo the one state added to stop exactly that.
+#                             So even the offload exemption does not rescue
+#                             this criterion, and nothing here implements it.
+#
+#   a human says so           SAFE by definition. `forget` does this, and it
+#                             is the only way out of `revoked` that does not
+#                             involve restoring the file.
+#
+# Neither function may be reached from the launch path. `prune` judges a
+# folder by a NAME on disk, and `forget` exists to clear a refusal; either one
+# run automatically before a launch would let whoever can rename a folder, or
+# delete its config, clear the record that was about to refuse them. They are
+# for a command a person types.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Approval:
+    """One stored approval and what has become of its folder. See `list_approvals`."""
+
+    folder: Path
+    status: str
+    approved_at: str
+
+
+def _folder_status(folder: Path) -> str:
+    """``live`` / ``offloaded`` / ``revoked`` / ``gone`` / ``unknown`` for a recorded folder.
+
+    Only ``gone`` is prunable, so every doubtful case lands somewhere else.
+
+    ``gone``       nothing at that path, or something that is not a directory.
+                   `lstat`, not `is_dir()`: a symlink now standing where the
+                   folder was is gone too. Lookups key on the RESOLVED path, so
+                   no launch through that link can ever reach this record.
+    ``unknown``    the path could not be examined -- a parent that may not be
+                   searched, an I/O error. `is_dir()` answers False to all of
+                   those, and "could not look" must never read as "looked, and
+                   it is not there": that is how a permissions hiccup would
+                   empty the store.
+    ``live``       the folder is there and so is a config, of any kind. Whether
+                   it still matches is `approval_state`'s question. `lexists`,
+                   so a symlinked config counts as present -- it is refused at
+                   launch as ``unsafe``, which is not the same as revoked.
+    ``offloaded``  the folder is there, the config is not, and a tombstone
+                   says why. Its contents are on the remote.
+    ``revoked``    the folder is there, the config is not, and nothing explains
+                   it. A corrupt tombstone lands here, because `is_offloaded`
+                   reads one as not offloaded; that is fine, since neither
+                   status is prunable.
+    """
+    try:
+        mode = os.lstat(folder).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return "gone"
+    except OSError:
+        return "unknown"
+    if not stat.S_ISDIR(mode):
+        return "gone"
+    if os.path.lexists(folder / ACCESS_NAME):
+        return "live"
+    return "offloaded" if is_offloaded(folder) else "revoked"
+
+
+def list_approvals(store: Path | None = None) -> list[Approval]:
+    """Every stored approval with its folder's status, sorted by path.
+
+    What a listing command needs, and what `prune` decides from -- one
+    classification, so a dry run and a listing cannot disagree with the real
+    thing about which records are stale.
+    """
+    return [
+        Approval(
+            folder=Path(key), status=_folder_status(Path(key)), approved_at=record.get("approved_at", "")
+        )
+        for key, record in sorted(read_approvals(store).items())
+    ]
+
+
+def forget(folder: Path, store: Path | None = None) -> bool:
+    """Drop one folder's approval. True if there was one.
+
+    The explicit half of pruning, and deliberately unconditional: it does not
+    ask whether the folder exists, is offloaded or still has a config. A human
+    asked. That makes it the way out of ``revoked`` -- "yes, I deleted that
+    config on purpose" -- and the thing `g mv` should call on the OLD path,
+    since the same config in a different place is a different grant and the
+    old record will never match anything again.
+
+    Matches the resolved path, which is what `approve` wrote, and also the
+    path exactly as given. The second is for a record whose path no longer
+    resolves to itself -- a parent has since become a symlink -- so that a key
+    taken from `list_approvals` can always be removed. Stored keys are
+    absolute, so a relative argument can only ever match by resolving.
+
+    When there is nothing to forget the store is not written, and so not
+    created either: asking about a folder must not leave a file behind.
+    """
+    path = store if store is not None else approvals_path()
+    records = read_approvals(path)
+    keys = {str(folder.resolve()), str(folder)} & records.keys()
+    if not keys:
+        return False
+    for key in keys:
+        del records[key]
+    _write_approvals(path, records)
+    return True
+
+
+def prune(root: Path, store: Path | None = None, dry_run: bool = False) -> list[Approval]:
+    """Drop every approval under `root` whose folder is gone. Returns what was dropped.
+
+    `root` is the archive root, and it is REQUIRED rather than defaulted
+    because it is the safety check. An archive on a volume that is not mounted
+    looks, record by record, exactly like an archive whose every folder was
+    deleted. So:
+
+    - a root that is missing, is not a directory, or is EMPTY prunes nothing.
+      Empty matters as much as missing: on Linux an unmounted volume leaves
+      its mountpoint behind as an empty directory, which a bare `is_dir()`
+      would wave through.
+    - records outside `root` are left alone. They belong to some other
+      archive, which this call was told nothing about and which may be the one
+      that is unmounted.
+
+    Being wrong here fails closed -- a pruned folder asks for approval again --
+    but it also throws away the approved text, and with it the diff that says
+    what changed since. That is worth one `iterdir`.
+
+    Only ``gone`` is dropped; see the comment above for why a missing config is
+    not enough. A dry run returns the same list and writes nothing, and so
+    does a run with nothing to drop: the store is not rewritten for the sake
+    of it.
+    """
+    try:
+        base = root.resolve(strict=True)
+        mounted = base.is_dir() and any(base.iterdir())
+    except OSError:
+        return []
+    if not mounted:
+        return []
+    path = store if store is not None else approvals_path()
+    dropped = [
+        item for item in list_approvals(path) if item.status == "gone" and item.folder.is_relative_to(base)
+    ]
+    if dropped and not dry_run:
+        gone = {str(item.folder) for item in dropped}
+        _write_approvals(path, {key: value for key, value in read_approvals(path).items() if key not in gone})
+    return dropped
