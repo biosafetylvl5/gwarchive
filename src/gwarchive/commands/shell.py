@@ -104,8 +104,13 @@ def cd(
 
     Then:  gcd P1
 
-    This command prints nothing and exits 1 on failure, so a failed lookup can
-    never be substituted into a 'cd' argument.
+    This command prints nothing to STDOUT and exits 1 on failure, so a failed
+    lookup can never be substituted into a 'cd' argument. The miss itself goes
+    to stderr, which `$(...)` does not capture: silence there bought nothing
+    and cost the only report of the failure. Every wrapper reads the exit
+    status and has no message of its own to print, so a mistyped prefix landed
+    as a prompt that came back unchanged -- `ggd p1` when P0001 has since been
+    oldified, say.
     """
 
     if not prefix:
@@ -114,7 +119,11 @@ def cd(
         print(base_path.absolute())
         return
 
-    folder = resolve_prefix(prefix, base_path, quiet=True)
+    # Not quiet: resolve_prefix reports through `error`, which writes to
+    # err_console. Its messages name what was looked for after normalisation
+    # ("No folder found with prefix P0001"), which is the part a short form
+    # like `p1` hides.
+    folder = resolve_prefix(prefix, base_path)
     if not folder:
         sys.exit(1)
 
@@ -212,10 +221,6 @@ fi"""
         f"""_gwarchive_cd() {{
     local target
     target="$({launch} cd "$@"{base_arg})" || return 1
-    if [ -z "$target" ]; then
-        echo "gwarchive: no folder matching '$*'" >&2
-        return 1
-    fi
     cd "$target" || return 1
 }}
 gcd() {{ _gwarchive_cd "$@"; }}

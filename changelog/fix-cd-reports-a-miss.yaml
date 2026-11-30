@@ -1,0 +1,24 @@
+bug fix:
+  - title: "`gcd` / `ggd` say why they did not move"
+    description: |
+      `gwarchive cd` exited 1 printing nothing at all, on either stream. Its
+      stdout has to stay clean -- it is substituted into a `cd` argument --
+      but the silence extended to stderr, which `$(...)` does not capture, and
+      that was the only place the failure could have been reported. Every
+      wrapper reads just the exit status, so a prefix that matched nothing
+      came back as a prompt that had not moved and said nothing about why.
+
+      The short forms made it worse: `ggd p1` means P0001, so if that folder
+      has since been oldified or deleted you are left looking for the wrong
+      name. The message now names the prefix after normalisation --
+      "No folder found with prefix P0001" -- and suggests `find`.
+
+      The `_gwarchive_cd` function `shell-init` emits had a message for this
+      that could never print: the `|| return 1` on the line above fired first.
+      It is gone, now that the command itself reports.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/shell.py
+        - tests/test_cli.py
