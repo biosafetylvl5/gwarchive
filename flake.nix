@@ -30,6 +30,10 @@
           ./pyproject.toml
           ./uv.lock
           ./.ruff.toml
+          # test_every_cited_agents_md_section_exists reads it; the fileset is
+          # an allowlist, so a file a test opens has to be named here or the
+          # nix build fails on a tree the repo checkout has.
+          ./AGENTS.md
           ./README.md
           ./LICENSE
         ];

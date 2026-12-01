@@ -159,8 +159,11 @@ def fetch_folders(
 ) -> None:
     """The body of both pull and restore.
 
-    They differ in three strings and one flag. Four things only one of them
-    did, and in three cases it was the wrong one -- see AGENTS.md, "Commands".
+    They differ in three strings and two flags -- ``clear_offloaded`` and
+    ``keep_local`` -- and ``keep_local`` does not share this body at all: it
+    short-circuits into ``_keep_local``, which fetches nothing. Four things
+    only one of them did, and in three cases it was the wrong one; see
+    AGENTS.md, "Things that look wrong and are not".
     """
     if keep_local:
         if remote or version or no_compress:

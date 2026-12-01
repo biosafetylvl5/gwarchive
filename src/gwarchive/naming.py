@@ -138,8 +138,9 @@ def _reserved_member(name: str) -> bool:
 
     The one definition of the rule, and per-component rather than per-leaf on
     purpose -- ``.gwarchive-cache/junk`` has an innocent leaf name. See
-    AGENTS.md, "Compression". Applied on the way in *and* out: an archive may
-    not be one we wrote. ``_reserved_path`` takes a path.
+    AGENTS.md, "Agents", for the three independent mechanisms that strip this
+    namespace. Applied on the way in *and* out: an archive may not be one we
+    wrote. ``_reserved_path`` takes a path.
     """
     return name == TOMBSTONE_NAME or name.startswith(".gwarchive-")
 
