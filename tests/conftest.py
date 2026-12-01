@@ -12,7 +12,7 @@ import os
 import shutil
 import subprocess
 import tarfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 import pytest
@@ -32,14 +32,32 @@ runner = CliRunner()
 
 
 @pytest.fixture(autouse=True)
-def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Never let a test touch the user's real archive."""
+def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Never let a test touch the user's real archive -- or their agent config.
+
+    The archive half was here from the start. The agent half was not, and the
+    gap was real: `agentconf` resolves `agents.toml` under $XDG_CONFIG_HOME
+    and the approval store under $XDG_STATE_HOME, neither of which this
+    cleared. Nothing leaked only because every agent test happens to take the
+    `user_config` fixture, which sets both -- so a test that forgot it read the
+    developer's real profiles and WROTE their real approval store, and would
+    behave differently in CI, where neither file exists.
+
+    The umask is pinned for the same reason one directory over: `read_access`
+    refuses a group- or other-writable `.access.toml` as `unsafe`, correctly,
+    and the helpers that write one use the ambient umask. Under `umask 002`
+    that is 39 failures with no obvious cause. The environment decides whether
+    the assertion holds, which is the shape of the dead-seam bug this suite
+    has been bitten by before.
+    """
     # Every GWARCHIVE_* setting comes from the developer's shell otherwise --
     # a remote, compression, a git server -- so they are cleared by prefix, not
     # by a list that each new variable has to remember to join.
     for name in [n for n in os.environ if n.startswith("GWARCHIVE_")]:
         monkeypatch.delenv(name)
     monkeypatch.setenv("GWARCHIVE_BASE", str(tmp_path / "safety-net"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
     monkeypatch.setenv("COLUMNS", "200")
     monkeypatch.setenv("TERM", "dumb")
     # The --quiet/--verbose callback writes module globals; reset between tests.
@@ -48,6 +66,11 @@ def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # they are read, or the reset writes a different module's names.
     monkeypatch.setattr(output, "QUIET", False)
     monkeypatch.setattr(output, "VERBOSE", False)
+    previous = os.umask(0o022)
+    try:
+        yield
+    finally:
+        os.umask(previous)
 
 
 @pytest.fixture(autouse=True)

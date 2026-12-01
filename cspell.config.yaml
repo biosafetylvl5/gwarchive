@@ -110,6 +110,7 @@ words:
   - workpath
   - worktree
   - worktrees
+  - XDG
   - xarray
   - yday
   # Project, stdlib and tooling vocabulary.

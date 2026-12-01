@@ -16,7 +16,8 @@ from pathlib import Path
 import pytest
 
 import gwarchive
-from gwarchive import commands  # noqa: F401  registers the commands on `app`
+import gwarchive.commands  # noqa: F401  registers the commands on `app`
+from gwarchive import agentconf
 from gwarchive.options import app
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -144,7 +145,12 @@ def test_the_patched_set_is_complete() -> None:
     here rather than somewhere subtle later.
     """
     patched_in_suite: dict[str, set[str]] = {}
-    for path in sorted((ROOT / "tests").rglob("test_*.py")):
+    # *.py, not test_*.py. conftest.py is where run_rclone, run_pokeget,
+    # pick_codec and archive_stamp are patched -- the highest-traffic seam site
+    # in the suite -- and the glob walked straight past it. A double added
+    # there was unchecked by the one test AGENTS.md calls "what makes the
+    # narrower rule safe".
+    for path in sorted((ROOT / "tests").rglob("*.py")):
         for mod, name in re.findall(r'setattr\(\s*(\w+)\s*,\s*"(\w+)"', path.read_text()):
             if mod in SEAMS:
                 patched_in_suite.setdefault(mod, set()).add(name)
@@ -317,3 +323,28 @@ def test_isolate_leaves_no_gwarchive_setting_but_the_base() -> None:
     """
     leaked = sorted(n for n in os.environ if n.startswith("GWARCHIVE_") and n != "GWARCHIVE_BASE")
     assert leaked == []
+
+
+def test_isolate_redirects_the_agent_config_and_approval_store(tmp_path: Path) -> None:
+    """The archive was never the only thing a test could reach.
+
+    `agents.toml` and the approval store resolve under $XDG_CONFIG_HOME and
+    $XDG_STATE_HOME, and `isolate` set neither. A test that forgot the
+    `user_config` fixture read the developer's real profiles and wrote their
+    real approvals -- passing locally, behaving differently in CI, where
+    neither file exists.
+    """
+    assert not agentconf.user_config_path().is_relative_to(Path.home() / ".config")
+    assert not agentconf.approvals_path().is_relative_to(Path.home() / ".local")
+    for path in (agentconf.user_config_path(), agentconf.approvals_path()):
+        assert path.is_relative_to(tmp_path.parent.parent), path
+
+
+def test_isolate_pins_the_umask() -> None:
+    """`read_access` refuses a group-writable .access.toml, and the helpers
+    that write one use the ambient umask. Under `umask 002` that was 39
+    failures: the environment, not the code, deciding whether the assertion
+    held."""
+    current = os.umask(0o022)
+    os.umask(current)
+    assert current == 0o022

@@ -1,0 +1,26 @@
+bug fix:
+  - title: "The test suite's own safety nets had three holes"
+    description: |
+      `isolate` promised never to let a test touch the user's real archive,
+      and did -- but `agents.toml` and the approval store resolve under
+      $XDG_CONFIG_HOME and $XDG_STATE_HOME, and it set neither. Nothing leaked
+      only because every agent test happens to take a fixture that sets both;
+      one that forgot it read the developer's real profiles and wrote their
+      real approvals. It now redirects both.
+
+      It also pins the umask. `read_access` refuses a group-writable
+      `.access.toml` as unsafe, correctly, and the helpers that write one used
+      the ambient umask -- so the suite silently required `umask 022` and gave
+      40 failures under `umask 002` with no obvious cause.
+
+      And `test_the_patched_set_is_complete`, which AGENTS.md calls "what
+      makes the narrower rule safe", globbed `test_*.py`. That walked past
+      `conftest.py`, where `run_rclone`, `run_pokeget`, `pick_codec` and
+      `archive_stamp` are patched -- the highest-traffic seam site in the
+      suite, and the one place the guard most needed to read.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - tests/conftest.py
+        - tests/test_structure.py
