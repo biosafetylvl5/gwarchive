@@ -232,6 +232,51 @@ def test_config_floors_agree() -> None:
     assert lowest[:2] == tuple(int(x) for x in floor), "tests.yaml matrix floor"
 
 
+def test_every_cited_agents_md_section_exists() -> None:
+    """Keeps a docstring from sending you to a heading that was renamed away.
+
+    These pointers rot silently and in one direction: AGENTS.md gets
+    reorganised, a section is renamed or folded into a neighbour, and the
+    docstring still reads as authoritative while naming something that has not
+    existed for months. That is worse than no pointer, because it costs a
+    search of the whole file before you conclude it is gone. Nine of the ten
+    citations in the tree had rotted by the time this was written, across four
+    modules; only destination.py's was still live.
+
+    A grep for the section names was tried first and cannot do this: it finds
+    the citations but cannot tell a live heading from a deleted one, which is
+    the only question being asked.
+
+    Matched against the whole file rather than line by line, because the line
+    is 110 characters and two of those nine wrapped between ``AGENTS.md,`` and
+    the quoted name. A per-line regex silently found eight of ten -- it missed
+    exactly the two the reflow had split, which is the failure this test is
+    for.
+
+    Headings are taken from outside fenced blocks. No block starts a line with
+    ``#`` today, but most of this file is shell, and one that did would invent
+    a heading and make this pass for a section nobody ever wrote.
+    """
+    headings: set[str] = set()
+    fenced = False
+    for line in (ROOT / "AGENTS.md").read_text().splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced and re.match(r"#{1,6} ", line):
+            headings.add(line.lstrip("#").strip())
+    assert headings, "no headings found in AGENTS.md"
+
+    cited = re.compile(r'AGENTS\.md,\s*"([^"]+)"')
+    rotted: list[str] = []
+    for path in sorted([*SRC.rglob("*.py"), *(ROOT / "tests").rglob("*.py")]):
+        text = path.read_text()
+        for match in cited.finditer(text):
+            if match.group(1) not in headings:
+                line_number = text.count("\n", 0, match.start()) + 1
+                rotted.append(f"{path.relative_to(ROOT)}:{line_number} cites {match.group(1)!r}")
+    assert not rotted, "AGENTS.md sections cited but not present:\n  " + "\n  ".join(rotted)
+
+
 def test_version_matches_package_metadata() -> None:
     """Prevents a half-finished `cz bump` from going unnoticed.
 

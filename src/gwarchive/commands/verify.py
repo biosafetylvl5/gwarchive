@@ -88,7 +88,7 @@ class Issue:
 
     ``target`` and ``action`` are how a finding tells --fix and --quarantine
     what to operate on, rather than having the path recovered by string-parsing
-    ``message``. See AGENTS.md, "verify".
+    ``message``.
 
     ``resolution`` means the fix actually ran; ``preview`` is its --dry-run-only
     counterpart. They are separate fields, not one field with a "would " prefix,
@@ -143,7 +143,7 @@ def collect_structure_issues(base_path: Path) -> Iterator[Issue]:
 
     No early return when the base is missing -- the categories are missing too,
     and reporting only the base made ``--fix`` exit 0 having created one
-    directory. See AGENTS.md, "verify".
+    directory.
     """
     if not base_path.exists():
         yield Issue(

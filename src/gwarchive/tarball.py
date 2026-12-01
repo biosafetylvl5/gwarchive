@@ -121,7 +121,7 @@ def _plain_object_name(object_name: str) -> str:
 def remote_archive_object(recorded_dir: str, object_name: str) -> str:
     """The object path *beside* a folder's remote directory, not inside it.
 
-    See AGENTS.md, "Remote layout", for the layout this produces and why
+    See AGENTS.md, "Remote sync", for the layout this produces and why
     sibling placement is what keeps a later --no-compress push from dragging a
     stale tarball down into the live folder.
 
@@ -155,9 +155,8 @@ def _tar_stream(path: Path, codec: str, *, write: bool) -> Iterator[tarfile.TarF
     ``w|`` only, and no ``getmembers()`` up front. gzip goes through the same
     shape so neither the add loop nor the vetting loop is written twice.
 
-    Two orderings here are load-bearing and both are recorded in AGENTS.md,
-    "Subprocess boundaries": ``tarfile`` closes *inside* the try, before the
-    pipe, and the gzip write stays ``w:gz`` rather than ``w|gz``.
+    Two orderings here are load-bearing: ``tarfile`` closes *inside* the try,
+    before the pipe, and the gzip write stays ``w:gz`` rather than ``w|gz``.
     """
     if codec != "tar.zst":
         with tarfile.open(path, "w:gz" if write else "r|gz") as archive:
@@ -450,8 +449,8 @@ def prune_versions(arch: dict[str, object], recorded_dirs: Sequence[str], keep: 
     """Drop all but the newest ``keep`` objects. Returns how many went.
 
     Only names already recorded in ``versions`` are ever deleted, and a failed
-    delete warns and keeps its entry for the next push -- see AGENTS.md,
-    "Retention".
+    delete warns and keeps its entry for the next push, so nothing is dropped
+    from the index for a copy that is still out there.
 
     A surplus version is deleted only from the remote dirs where the newest
     *surviving* version is also recorded -- dirs this run never touched for
@@ -463,7 +462,7 @@ def prune_versions(arch: dict[str, object], recorded_dirs: Sequence[str], keep: 
     way: survivors keep their order, and a surplus entry that is not fully
     removed goes back on the end. **Do not sort it by object name** --
     ``archive_object_name`` puts the *folder* name first, so one ``rename``
-    inverts the index. See AGENTS.md, "Retention".
+    inverts the index.
     """
     if keep <= 0:
         return 0
@@ -540,8 +539,8 @@ def record_version(
 ) -> dict[str, object]:
     """The archive block for a tombstone, with this push's version on the front.
 
-    See AGENTS.md, "Tombstones", for the schema and why ``format`` is carried
-    per version as well as on the block.
+    ``format`` is carried per version as well as on the block, so an entry
+    written by an older codec is still readable after the default changes.
     """
     prior = existing.get("archive")
     name = _mstr(entry, "name")
