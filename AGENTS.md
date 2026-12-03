@@ -189,11 +189,20 @@ to its own project could have arbitrary argv executed as you, outside whatever
 confined it, on the next launch. So keys split by capability, and
 `agentconf.py` is where that is enforced:
 
-| Kind        | Read from                     | Keys                                                    |
-| ----------- | ----------------------------- | ------------------------------------------------------- |
-| executable  | `agents.toml` only            | `command`, `env`, `share_args`, `share_rw_args`, `exec` |
-| declarative | either                        | `profile`, `share`, `share_rw`                          |
-| opt-in      | either, if the profile allows | `args`                                                  |
+| Kind        | Read from                     | Keys                                                                                       |
+| ----------- | ----------------------------- | ------------------------------------------------------------------------------------------ |
+| executable  | `agents.toml` only            | `command`, `env`, `share_args`, `share_rw_args`, `exec`, `port_args`, `allow_folder_ports` |
+| declarative | either                        | `profile`, `share`, `share_rw`                                                             |
+| opt-in      | either, if the profile allows | `args`, `ports`                                                                            |
+
+**`ports` is bounded, not granted.** A folder's tests bind an ephemeral
+loopback port and connect to it, so no fixed list predicts them and the folder
+names its own. But the sandbox shares loopback with this machine, so a folder
+free to name any port could name the one an unsandboxed agent answers on. The
+profile sets `allow_folder_ports = [low, high]`; the folder picks inside it;
+anything outside is refused whole rather than narrowed. A profile that says
+nothing allows none. `allow_folder_ports` and `port_args` are executable keys
+for the obvious reason: a bound the bounded can set is not one.
 
 `read_access` REFUSES a folder file that oversteps rather than dropping the
 key, so its author is not left believing it took effect. A file with none of

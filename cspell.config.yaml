@@ -18,10 +18,10 @@ words:
   - chdir
   - chdirs
   - CIRA
-  - cwd
-  - commitizen
   - COMMITIZEN
+  - commitizen
   - configparser
+  - cwd
   - dateparser
   - direnv
   - distpath
@@ -76,8 +76,8 @@ words:
   - Pyflakes
   - pyinstaller
   - Pylint
-  - pytest
   - Pytest
+  - pytest
   - pythonpath
   - pyupgrade
   - pyyaml
@@ -102,6 +102,7 @@ words:
   - trond
   - tryceratops
   - typer
+  - unsandboxed
   - urllib
   - urlopen
   - usr
@@ -110,8 +111,8 @@ words:
   - workpath
   - worktree
   - worktrees
-  - XDG
   - xarray
+  - XDG
   - yday
   # Project, stdlib and tooling vocabulary.
   - actrc

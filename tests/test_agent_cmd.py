@@ -53,7 +53,11 @@ def user_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         'command = ["echo"]\n'
         'share_args = ["--with", "{path}"]\n'
         'share_rw_args = ["--with-rw", "{path}"]\n'
-        'env = { PROJECT = "{id}" }\n',
+        'env = { PROJECT = "{id}" }\n\n'
+        "[profile.ported]\n"
+        'command = ["echo"]\n'
+        'port_args = ["--port", "{port}"]\n'
+        "allow_folder_ports = [18000, 18049]\n",
         encoding="utf-8",
     )
     return path
@@ -957,3 +961,58 @@ def test_a_real_folder_is_still_shareable_by_path(archive: Path, folder: Path, u
     beta = archive / "Project" / "P0002 Beta"
     payload = plan("agent", "P0001", "--profile", "sharing", "--with", str(beta), "--path", archive)
     assert payload["shares"] == [str(beta.resolve())]
+
+
+# ---------------------------------------------------------------------------
+# Ports
+#
+# A folder may name loopback ports, because its tests bind ephemeral ones and
+# no fixed list can predict them. What keeps that safe is the bound: the
+# profile names a block and the folder picks inside it. On darwin the sandbox
+# shares loopback with the host, so a folder free to name any port could name
+# the one an unsandboxed agent is listening on.
+# ---------------------------------------------------------------------------
+
+
+def test_a_port_inside_the_block_reaches_argv(archive: Path, folder: Path, user_config: Path) -> None:
+    access(folder, 'profile = "ported"\nports = [18000, 18001]\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+    payload = plan("agent", "P0001", "--path", archive)
+
+    assert payload["ports"] == [18000, 18001]
+    assert payload["argv"][1:] == ["--port", "18000", "--port", "18001"]
+
+
+def test_a_port_outside_the_block_is_refused(archive: Path, folder: Path, user_config: Path) -> None:
+    # 60217 is the shape of the real risk: a port an unsandboxed agent is
+    # listening on, named by a file the sandboxed agent can write.
+    access(folder, 'profile = "ported"\nports = [18000, 60217]\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+    result = run("agent", "P0001", "--json", "--path", archive)
+
+    assert result.exit_code == 2
+    assert "60217" in result.output
+    assert "18000-18049" in result.output
+    # Refused whole, not narrowed to the ports that did fit.
+    assert '"ports"' not in result.stdout
+
+
+def test_ports_need_the_profile_to_allow_them(archive: Path, folder: Path, user_config: Path) -> None:
+    """Default-closed: a profile that says nothing allows no folder ports."""
+    access(folder, 'profile = "sharing"\nports = [18000]\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+    result = run("agent", "P0001", "--json", "--path", archive)
+
+    assert result.exit_code == 2
+    assert "allow_folder_ports" in result.output
+
+
+def test_changing_the_ports_needs_a_fresh_approval(archive: Path, folder: Path, user_config: Path) -> None:
+    """Ports are a grant, so they travel with the rest of the approval gate."""
+    access(folder, 'profile = "ported"\nports = [18000]\n')
+    run("agent", "P0001", "--approve", "--path", archive)
+    access(folder, 'profile = "ported"\nports = [18000, 18001]\n')
+    result = run("agent", "P0001", "--json", "--path", archive)
+
+    assert result.exit_code != 0
+    assert "approv" in result.output.lower()

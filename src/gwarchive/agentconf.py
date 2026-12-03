@@ -8,15 +8,25 @@ whatever confined it, on its next launch.
 
 Hence the split this module exists to enforce. Keys divide into two kinds:
 
-    executable   command, env, share_args, share_rw_args, exec
+    executable   command, env, share_args, share_rw_args, exec,
+                 port_args, allow_folder_ports
     declarative  profile, share, share_rw
-    opt-in       args -- see below
+    opt-in       args, ports -- see below
 
 `args` is the awkward one, and it is called out rather than filed under
 "declarative": it appends to the agent's argv, so for any command with a
 permission flag -- or a profile whose `command` stops short of naming what to
 run -- a folder could change what happens. It is therefore refused unless the
 chosen profile sets `allow_folder_args = true`.
+
+`ports` is the other. A folder's tests bind an ephemeral loopback port and
+connect to it, which no fixed list can predict, so the folder names the ports
+it needs -- but a port is a reachable service, and a sandbox sharing loopback
+with this machine would hand over whatever answers there. So the profile sets
+`allow_folder_ports = [low, high]` and the folder picks inside it; a port
+outside is refused, and a profile that says nothing allows none. The bound and
+the template that spends it (`port_args`) are executable keys, because a bound
+the bounded can set is not one.
 
 The other executable keys are read ONLY from the user config, which lives
 outside the archive. A folder may *select* a profile you already trust and name folders it
@@ -62,14 +72,17 @@ ACCESS_NAME = ".access.toml"
 USER_CONFIG_NAME = "agents.toml"
 """The per-user file, under ``$XDG_CONFIG_HOME/gwarchive`` or ``~/.config/gwarchive``."""
 
-EXECUTABLE_KEYS = frozenset({"command", "env", "share_args", "share_rw_args", "exec"})
+EXECUTABLE_KEYS = frozenset(
+    {"command", "env", "share_args", "share_rw_args", "exec", "port_args", "allow_folder_ports"}
+)
 """Keys that decide what runs. User config only -- see the module docstring."""
 
-DECLARATIVE_KEYS = frozenset({"profile", "share", "share_rw", "args"})
+DECLARATIVE_KEYS = frozenset({"profile", "share", "share_rw", "args", "ports"})
 """Keys a folder may carry. They choose among what you already trust, and name data."""
 
 _FACT_TOKENS = frozenset({"folder", "name", "id", "category", "base"})
-"""Placeholders every template may use. ``path`` is extra, and only for share args."""
+"""Placeholders every template may use. ``path`` and ``port`` are extra, and
+only for share arguments and port arguments respectively."""
 
 # A token is a brace-wrapped identifier. A brace that does not open one -- `{`,
 # `a{b` -- is left alone, so a command wanting a literal brace still works.
@@ -97,6 +110,12 @@ class Profile:
     env: Mapping[str, str] = field(default_factory=dict)
     replace_process: bool = True
     allow_folder_args: bool = False
+    port_args: tuple[str, ...] = ()
+    #: The inclusive range a folder's ``ports`` must fall inside. ``None``
+    #: means a folder may not name ports at all, which is the default: this
+    #: is the bound that makes a folder-named port safe, and it lives here,
+    #: in the file a launched agent cannot write.
+    folder_ports: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -107,6 +126,7 @@ class Access:
     share: tuple[str, ...] = ()
     share_rw: tuple[str, ...] = ()
     args: tuple[str, ...] = ()
+    ports: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -117,6 +137,7 @@ class Resolution:
     shares: tuple[str, ...] = ()
     shares_rw: tuple[str, ...] = ()
     args: tuple[str, ...] = ()
+    ports: tuple[int, ...] = ()
 
 
 def user_config_path() -> Path:
@@ -145,6 +166,27 @@ def _strings(value: object, key: str) -> tuple[str, ...] | None:
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise ConfigError(f"{key!r} must be a list of strings")
     return tuple(str(item) for item in value)
+
+
+def _ports(value: object, key: str) -> tuple[int, ...] | None:
+    """A list-of-ports field, None if absent, ConfigError if it is anything else.
+
+    Refusing rather than coercing. ``"8000"`` is not a port here: a folder that
+    writes one and gets it accepted learns that quoting does not matter, and
+    the next thing it quotes is something where it does. Booleans are rejected
+    explicitly because ``isinstance(True, int)`` is true in Python and
+    ``[true]`` would otherwise grant port 1.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(
+        isinstance(item, int) and not isinstance(item, bool) for item in value
+    ):
+        raise ConfigError(f"{key!r} must be a list of port numbers")
+    for item in value:
+        if not 1 <= int(item) <= 65535:
+            raise ConfigError(f"{key!r}: {item} is not a port number (1-65535)")
+    return tuple(int(item) for item in value)
 
 
 def _str_map(value: object, key: str) -> Mapping[str, str] | None:
@@ -328,9 +370,33 @@ def read_access(folder: Path) -> tuple[str, Access | None, str | None]:
             share=_strings(data.get("share"), "share") or (),
             share_rw=_strings(data.get("share_rw"), "share_rw") or (),
             args=_strings(data.get("args"), "args") or (),
+            ports=_ports(data.get("ports"), "ports") or (),
         ),
         text,
     )
+
+
+def _port_range(value: object, profile: str) -> tuple[int, int] | None:
+    """``allow_folder_ports = [lo, hi]``: the ports a FOLDER may name.
+
+    A range rather than a list, because the point is to reserve a block
+    nothing else listens on and let a folder pick within it. Absent means a
+    folder may name none, which is the default and the safe one: a folder
+    that could name any port could name the one the unsandboxed agent is
+    listening on, and the sandbox would hand it over.
+
+    This key is read only from the user config. It is the bound; a bound a
+    folder could widen is not one.
+    """
+    if value is None:
+        return None
+    ports = _ports(value, "allow_folder_ports")
+    if ports is None or len(ports) != 2 or ports[0] > ports[1]:
+        raise ConfigError(
+            f"profile {profile!r}: 'allow_folder_ports' must be [low, high], "
+            f"two port numbers with low <= high"
+        )
+    return (ports[0], ports[1])
 
 
 def default_profile_name(data: Mapping[str, object]) -> str | None:
@@ -372,6 +438,8 @@ def select_profile(data: Mapping[str, object], name: str) -> Profile:
         env=_str_map(entry.get("env"), "env") or {},
         replace_process=replace if isinstance(replace, bool) else True,
         allow_folder_args=allow_args if isinstance(allow_args, bool) else False,
+        port_args=_strings(entry.get("port_args"), "port_args") or (),
+        folder_ports=_port_range(entry.get("allow_folder_ports"), name),
     )
 
 
@@ -382,6 +450,7 @@ def resolve(
     shares: Sequence[str] = (),
     shares_rw: Sequence[str] = (),
     args: Sequence[str] = (),
+    ports: Sequence[int] = (),
 ) -> Resolution:
     """Settle user config, folder config and command line into one answer.
 
@@ -413,10 +482,16 @@ def resolve(
         shares=(*folder.share, *shares),
         shares_rw=(*folder.share_rw, *shares_rw),
         args=(*folder.args, *args),
+        ports=(*folder.ports, *ports),
     )
 
 
-def substitute(template: Sequence[str], facts: Mapping[str, str], shared: str | None = None) -> list[str]:
+def substitute(
+    template: Sequence[str],
+    facts: Mapping[str, str],
+    shared: str | None = None,
+    port: int | None = None,
+) -> list[str]:
     """Expand placeholders, one element at a time, one pass, closed set.
 
     Substitution produces argv ELEMENTS and never a string anybody re-parses, so
@@ -429,17 +504,25 @@ def substitute(template: Sequence[str], facts: Mapping[str, str], shared: str | 
     its path does not fail, it just grants something other than what was asked
     for.
     """
-    allowed = _FACT_TOKENS if shared is None else _FACT_TOKENS | {"path"}
+    allowed = set(_FACT_TOKENS)
     values = dict(facts)
     if shared is not None:
+        allowed.add("path")
         values["path"] = shared
+    if port is not None:
+        allowed.add("port")
+        values["port"] = str(port)
 
     def expand(match: re.Match[str]) -> str:
         token = match.group(1)
         if token not in allowed:
             # The hint is only true of `path`. Appending it to every unknown
             # token sent whoever mistyped `{folder}` looking at share arguments.
-            hint = " ({path} is only valid in share arguments)" if token == "path" else ""
+            hint = ""
+            if token == "path":
+                hint = " ({path} is only valid in share arguments)"
+            elif token == "port":
+                hint = " ({port} is only valid in port arguments)"
             raise ConfigError(f"unknown placeholder {{{token}}}{hint}")
         return values[token]
 
@@ -452,6 +535,7 @@ def build_argv(
     shares: Sequence[str] = (),
     shares_rw: Sequence[str] = (),
     extra: Sequence[str] = (),
+    ports: Sequence[int] = (),
 ) -> list[str]:
     """The full argv: command, then one expansion of the share args per shared folder.
 
@@ -470,6 +554,10 @@ def build_argv(
                 f"profile {profile.name!r} has no 'share_rw_args', so it cannot take writable shares"
             )
         argv.extend(substitute(profile.share_rw_args, facts, path))
+    for number in ports:
+        if not profile.port_args:
+            raise ConfigError(f"profile {profile.name!r} has no 'port_args', so it cannot take ports")
+        argv.extend(substitute(profile.port_args, facts, port=number))
     argv.extend(extra)
     return argv
 
