@@ -1038,3 +1038,112 @@ def test_list_approvals_is_sorted_and_says_what_became_of_each_folder(
 
 def test_list_approvals_of_no_store_is_empty(tmp_path: Path) -> None:
     assert agentconf.list_approvals(tmp_path / "store.json") == []
+
+
+# ---------------------------------------------------------------------------
+# Ports
+#
+# `ports` is a declarative key, so a folder may carry it -- but a port names a
+# reachable service rather than a path inside the archive, and the sandbox
+# shares loopback with this machine. The bound lives on the profile, in the
+# user config, which a launched agent cannot write.
+# ---------------------------------------------------------------------------
+
+
+def test_a_folder_may_carry_ports(tmp_path: Path) -> None:
+    (tmp_path / ACCESS_NAME).write_text("ports = [18000]\n", encoding="utf-8")
+
+    state, access, _ = agentconf.read_access(tmp_path)
+
+    assert state == "ok"
+    assert access is not None and access.ports == (18000,)
+
+
+def test_ports_is_a_declarative_key(tmp_path: Path) -> None:
+    """So a file carrying only it is ours, not another tool's."""
+    assert "ports" in DECLARATIVE_KEYS
+    assert "ports" not in EXECUTABLE_KEYS
+
+
+def test_a_quoted_port_is_refused(tmp_path: Path) -> None:
+    """Not coerced. A folder that learns quoting does not matter here will
+    quote something where it does."""
+    (tmp_path / ACCESS_NAME).write_text('ports = ["18000"]\n', encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="list of port numbers"):
+        agentconf.read_access(tmp_path)
+
+
+def test_a_boolean_port_is_refused(tmp_path: Path) -> None:
+    """`isinstance(True, int)` is true in Python, so [true] would be port 1."""
+    (tmp_path / ACCESS_NAME).write_text("ports = [true]\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="list of port numbers"):
+        agentconf.read_access(tmp_path)
+
+
+@pytest.mark.parametrize("port", [0, 65536, -1])
+def test_a_port_outside_the_range_is_refused(tmp_path: Path, port: int) -> None:
+    (tmp_path / ACCESS_NAME).write_text(f"ports = [{port}]\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="not a port number"):
+        agentconf.read_access(tmp_path)
+
+
+def test_a_profile_without_a_block_allows_no_folder_ports() -> None:
+    """Default-closed. Saying nothing must not mean saying yes."""
+    profile = agentconf.select_profile({"profile": {"p": {"command": ["echo"]}}}, "p")
+
+    assert profile.folder_ports is None
+
+
+def test_a_profile_block_is_read_as_a_range() -> None:
+    data = {"profile": {"p": {"command": ["echo"], "allow_folder_ports": [18000, 18049]}}}
+
+    assert agentconf.select_profile(data, "p").folder_ports == (18000, 18049)
+
+
+@pytest.mark.parametrize("block", [[18049, 18000], [18000], [], [18000, 18001, 18002]])
+def test_a_malformed_block_is_refused(block: list[int]) -> None:
+    data = {"profile": {"p": {"command": ["echo"], "allow_folder_ports": block}}}
+
+    with pytest.raises(ConfigError, match="low, high"):
+        agentconf.select_profile(data, "p")
+
+
+def test_port_placeholder_expands_only_in_port_args() -> None:
+    profile = Profile(name="p", command=("run",), port_args=("--port", "{port}"))
+
+    assert agentconf.build_argv(profile, FACTS, ports=[18000]) == ["run", "--port", "18000"]
+    with pytest.raises(ConfigError, match="only valid in port arguments"):
+        agentconf.substitute(["{port}"], FACTS)
+
+
+def test_a_profile_without_port_args_cannot_take_ports() -> None:
+    profile = Profile(name="p", command=("run",))
+
+    with pytest.raises(ConfigError, match="no 'port_args'"):
+        agentconf.build_argv(profile, FACTS, ports=[18000])
+
+
+def test_a_folder_naming_its_own_port_block_is_refused(tmp_path: Path) -> None:
+    """The bound is not something the bounded may set.
+
+    Refused rather than ignored: it would not have taken effect either way --
+    the profile is read from the user config -- but a folder whose author
+    believes it did is exactly the failure this split exists to prevent.
+    """
+    (tmp_path / ACCESS_NAME).write_text(
+        "ports = [18000]\nallow_folder_ports = [1, 65535]\n", encoding="utf-8"
+    )
+
+    assert agentconf.read_access(tmp_path)[:2] == ("forbidden", None)
+
+
+def test_a_folder_naming_port_args_is_refused(tmp_path: Path) -> None:
+    """`port_args` becomes argv, like share_args, so it is an executable key."""
+    (tmp_path / ACCESS_NAME).write_text(
+        'ports = [18000]\nport_args = ["--port", "{port}"]\n', encoding="utf-8"
+    )
+
+    assert agentconf.read_access(tmp_path)[:2] == ("forbidden", None)

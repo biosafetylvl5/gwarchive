@@ -359,6 +359,7 @@ def agent(
             shares=tuple(_shared_paths(list(merged.shares), base_path)),
             shares_rw=tuple(_shared_paths(list(merged.shares_rw), base_path)),
             args=merged.args,
+            ports=merged.ports,
         )
         chosen = agentconf.select_profile(user_data, resolution.profile_name)
         if access is not None and access.args and not chosen.allow_folder_args:
@@ -372,6 +373,32 @@ def agent(
                 code=2,
                 fix=f"set allow_folder_args = true under [profile.{chosen.name}] if that is intended",
             )
+        if resolution.ports:
+            # A port is a reachable service, and on darwin the sandbox shares
+            # loopback with this machine -- so an unbounded port would let a
+            # folder name the one an UNSANDBOXED agent is listening on and be
+            # handed it. The profile names the block; the folder picks inside
+            # it. Refused rather than clamped, for the same reason as `args`:
+            # a grant quietly narrowed is a grant whose author is wrong about
+            # what is running.
+            if chosen.folder_ports is None:
+                raise die(
+                    f"ports were asked for, which profile {chosen.name!r} does not allow",
+                    code=2,
+                    fix=(
+                        f"set allow_folder_ports = [low, high] under "
+                        f"[profile.{chosen.name}] if that is intended"
+                    ),
+                )
+            low, high = chosen.folder_ports
+            outside = sorted({port for port in resolution.ports if not low <= port <= high})
+            if outside:
+                listed = ", ".join(str(port) for port in outside)
+                raise die(
+                    f"port {listed} is outside {low}-{high}, which is what profile {chosen.name!r} allows",
+                    code=2,
+                    fix=f"use a port inside {low}-{high}, or widen allow_folder_ports",
+                )
         facts = {
             "folder": str(folder.absolute()),
             "name": folder.name,
@@ -379,7 +406,9 @@ def agent(
             "category": category,
             "base": str(base_path.absolute()),
         }
-        argv = agentconf.build_argv(chosen, facts, resolution.shares, resolution.shares_rw, resolution.args)
+        argv = agentconf.build_argv(
+            chosen, facts, resolution.shares, resolution.shares_rw, resolution.args, resolution.ports
+        )
         env = agentconf.substitute(list(chosen.env.values()), facts)
     except ConfigError as exc:
         raise die(str(exc), code=2) from exc
@@ -414,6 +443,7 @@ def agent(
                 "env": environment,
                 "shares": list(resolution.shares),
                 "shares_rw": list(resolution.shares_rw),
+                "ports": list(resolution.ports),
                 "access": state,
                 "approval": approval,
                 "replace_process": chosen.replace_process,
