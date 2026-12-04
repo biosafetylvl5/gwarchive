@@ -19,6 +19,8 @@ wait behind resolving a profile.
 
 import shlex
 import shutil
+import textwrap
+from dataclasses import dataclass
 from pathlib import Path
 
 import typer
@@ -414,6 +416,10 @@ def agent(
         raise die(str(exc), code=2) from exc
 
     environment = dict(zip(chosen.env, env, strict=True))
+    # After the port and share refusals above, so the slots it reports are the
+    # ones that survived them: a view built earlier would describe a launch
+    # that is not going to happen.
+    grant_view = _grant_view(chosen, resolution)
     # Resolve to an absolute path HERE, in the cwd we were launched from, and
     # hand that to run_agent. Resolving by bare name and letting exec search
     # again is a hole: run_agent chdirs into the folder first, so a relative
@@ -447,12 +453,13 @@ def agent(
                 "access": state,
                 "approval": approval,
                 "replace_process": chosen.replace_process,
+                "grant": _grant_json(grant_view),
             }
         )
         return
 
     launching = not (show or dry_run)
-    _report(folder, chosen.name, argv, environment, state, approval, launching, show, text)
+    _report(folder, chosen.name, argv, environment, state, approval, launching, show, text, grant_view)
     if not launching:
         return
 
@@ -461,6 +468,208 @@ def agent(
     # with `exec`, the typer.Exit is unreachable, and it is only reached by a
     # profile that set `exec = false`, which wants its exit code honoured.
     raise typer.Exit(external.run_agent(argv, environment, folder, chosen.replace_process))
+
+
+# ---------------------------------------------------------------------------
+# Grants
+#
+# A profile name is the thing a folder chooses, and on its own it says
+# nothing: `profile = "omp-ops-nix"` is a label, and finding out what it hands
+# over means reading agents.toml, then whatever built the sandbox, then that
+# tool's source. The point of what follows is that `--show` answers the
+# question instead.
+#
+# Everything here is DISPLAY. Nothing read from a grants file reaches argv,
+# the environment or the launch -- a profile whose description is missing or
+# malformed still runs, because the sandbox governs the launch and this file
+# only talks about it. Which is also why the state is shown rather than
+# swallowed: a profile that claims a description and cannot produce one is
+# worth a line, and silence here would be the one failure that matters.
+# ---------------------------------------------------------------------------
+
+_GRANT_LABEL = 10
+"""Column width for the labels, so continuation lines line up under them."""
+
+_GRANT_WRAP = 88
+"""Where the package list folds. Fixed rather than taken from the terminal,
+so the output a test asserts against is the output you see."""
+
+_THIS_LAUNCH = "   \u2190 this launch"
+"""Marks the lines a slot filled, which is what separates the standing grant
+from what this particular command spends on it."""
+
+
+@dataclass(frozen=True)
+class _GrantView:
+    """A profile's declared grant, and the slots this launch fills in it.
+
+    One parameter rather than six on `_report`: the standing half and the
+    per-launch half are only interesting together, and passing them apart
+    invites a caller that renders one without the other.
+    """
+
+    state: str
+    path: Path | None = None
+    grant: agentconf.Grant | None = None
+    reason: str | None = None
+    shares: tuple[str, ...] = ()
+    shares_rw: tuple[str, ...] = ()
+    ports: tuple[int, ...] = ()
+
+
+def _grant_view(profile: agentconf.Profile, resolution: agentconf.Resolution) -> _GrantView:
+    """Read what the profile points at, pairing it with this launch's slots.
+
+    ``unset`` is its own state and not an error: a profile may simply not
+    describe itself -- `omp-bare` runs an unsandboxed agent, where "what can
+    it reach" has the short answer -- and that must read differently from one
+    that promises a description and has lost it.
+    """
+    if profile.grants_file is None:
+        return _GrantView(state="unset")
+    state, grant, reason = agentconf.read_grants(profile.grants_file)
+    return _GrantView(
+        state=state,
+        path=profile.grants_file,
+        grant=grant,
+        reason=reason,
+        shares=resolution.shares,
+        shares_rw=resolution.shares_rw,
+        ports=resolution.ports,
+    )
+
+
+def _store_phrase(grant: agentconf.Grant) -> str:
+    """What the store exposure means, rather than the word that encodes it.
+
+    ``whole`` is the one that needs saying out loud. It is what `allowNix`
+    does -- the sandbox swaps a path-by-path allowlist for all of /nix/store
+    -- and its consequence is that the package list below it stops being a
+    boundary. Rendering that as the bare word `whole` would put the single
+    most important fact about the grant in the one place nobody looks.
+    """
+    if grant.store == "closure":
+        return f"the closure of the {plural(len(grant.packages), 'package')} below, and nothing else"
+    if grant.store == "whole":
+        return "the WHOLE of /nix/store -- the package list below stops bounding what can run"
+    return grant.store or "not stated"
+
+
+def _grant_rows(view: _GrantView) -> list[tuple[str, list[str]]]:
+    """``(label, lines)`` pairs for the full rendering, skipping empty sections.
+
+    Paths appear exactly as the builder wrote them, ``$HOME/.omp`` and
+    ``$GWA_SSH_AUTH_DIR`` included. Expanding them here would invent a
+    resolution nothing actually performs -- the sandbox expands those itself,
+    at launch, from its own environment -- and the unexpanded form is the one
+    you can go and check against what built it.
+    """
+    grant = view.grant
+    if grant is None:  # pragma: no cover -- callers check the state first
+        return []
+    rows: list[tuple[str, list[str]]] = [("store", [_store_phrase(grant)])]
+    if grant.network:
+        rows.append(("network", [grant.network]))
+    if grant.packages:
+        rows.append(("packages", textwrap.wrap(", ".join(grant.packages), width=_GRANT_WRAP)))
+    for label, standing, filled in (
+        ("read", grant.read, view.shares),
+        ("write", grant.write, view.shares_rw),
+    ):
+        lines = [*standing, *(f"{path}{_THIS_LAUNCH}" for path in filled)]
+        if lines:
+            rows.append((label, lines))
+    if grant.masked:
+        rows.append(("masked", list(grant.masked)))
+    ports = [", ".join(str(port) for port in grant.ports)] if grant.ports else []
+    if view.ports:
+        ports.append(", ".join(str(port) for port in view.ports) + _THIS_LAUNCH)
+    if ports:
+        rows.append(("ports", ports))
+    slots = [
+        f"{name} {used}/{total}"
+        for name, used, total in (
+            ("read", len(view.shares), grant.share_slots),
+            ("write", len(view.shares_rw), grant.share_rw_slots),
+            ("ports", len(view.ports), grant.port_slots),
+        )
+        if total
+    ]
+    if slots:
+        # The ceiling, not just what was spent. "2 of 3" is a fact about the
+        # grant that neither half knows alone, and it is the number that says
+        # whether one more `--with` will be refused.
+        rows.append(("slots", ["  ".join(slots)]))
+    if grant.notes:
+        rows.append(("notes", list(grant.notes)))
+    return rows
+
+
+def _grant_summary(view: _GrantView) -> str | None:
+    """The one line a plain launch gets, or None when there is nothing to say.
+
+    A launch report should stay short -- `--show` is where the whole thing
+    lives -- but "the whole of /nix/store" is not a detail, and a profile
+    pointing at a description it cannot read is worth hearing about at the
+    moment it is used rather than the next time somebody inspects it.
+    """
+    if view.state == "unset":
+        return None
+    if view.state != "ok" or view.grant is None:
+        detail = view.reason or "no such file"
+        return f"grant: unavailable -- {view.path} is {detail}"
+    grant = view.grant
+    return f"grant: {grant.sandbox or 'unnamed'}  \u00b7  {_store_phrase(grant)}"
+
+
+def _grant_json(view: _GrantView) -> dict[str, object]:
+    """The same grant, machine-readable, with one shape in every state.
+
+    `read`, `write` and `ports` here are the STANDING grant only. What this
+    launch spends on the slots is already the payload's own `shares`,
+    `shares_rw` and `ports`, and emitting it twice would leave a consumer to
+    guess which copy to believe. `slots` is where the two meet, because
+    used-against-total is the fact neither list carries.
+
+    Every key is present whatever the state, so a caller reading across
+    profiles -- some sandboxed, some not, some with a description that has
+    gone missing -- gets rows it can line up rather than three shapes.
+    """
+    grant = view.grant or agentconf.Grant()
+    return {
+        "state": view.state,
+        "path": str(view.path) if view.path is not None else None,
+        "reason": view.reason,
+        "sandbox": grant.sandbox,
+        "store": grant.store,
+        "network": grant.network,
+        "packages": list(grant.packages),
+        "read": list(grant.read),
+        "write": list(grant.write),
+        "masked": list(grant.masked),
+        "ports": list(grant.ports),
+        "slots": {
+            "read": {"used": len(view.shares), "total": grant.share_slots},
+            "write": {"used": len(view.shares_rw), "total": grant.share_rw_slots},
+            "ports": {"used": len(view.ports), "total": grant.port_slots},
+        },
+        "notes": list(grant.notes),
+    }
+
+
+def _print_grant(view: _GrantView) -> None:
+    """The full rendering, under `--show` only.
+
+    `note`, not `detail`, for the same reason the argv is: detail is
+    --verbose-only, and this is the thing the flag exists to display.
+    """
+    if view.state != "ok" or view.grant is None:
+        return
+    caption(f"grant ({view.grant.sandbox or 'unnamed'}):")
+    for label, lines in _grant_rows(view):
+        for index, line in enumerate(lines):
+            shown = label if index == 0 else ""
+            note(Text(f"  {shown:<{_GRANT_LABEL}}{line}"))
 
 
 def _print_config(text: str) -> None:
@@ -486,6 +695,7 @@ def _report(
     launching: bool,
     show: bool,
     text: str | None,
+    grant: _GrantView,
 ) -> None:
     """The human-readable plan. Same shape whether or not a launch follows.
 
@@ -502,8 +712,16 @@ def _report(
         note(Text(f"  {key}={value}"))
     if access_state == "ok":
         note(Text(f"  {ACCESS_NAME}: {approval}"))
-    if show and text is not None:
-        _print_config(text)
+    summary = _grant_summary(grant)
+    if summary is not None and not show:
+        # Under --show the full block follows and opens with the same
+        # sentence; printing both put the one line that matters twice, two
+        # lines apart, which reads as a rendering bug rather than emphasis.
+        note(Text(f"  {summary}"))
+    if show:
+        _print_grant(grant)
+        if text is not None:
+            _print_config(text)
     if not launching:
         note("not launching")
 

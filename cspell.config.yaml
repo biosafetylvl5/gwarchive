@@ -11,6 +11,7 @@ dictionaryDefinitions: []
 dictionaries: []
 words:
   - agentconf
+  - attrset
   - argparse
   - bwrap
   - cachix

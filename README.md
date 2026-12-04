@@ -184,8 +184,8 @@ profile = "sandboxed"
 share   = ["P0097", "M0011"]
 ```
 
-**A folder cannot say what runs.** `command`, `env` and the share templates
-are read only from your own config. A folder may choose among profiles you
+**A folder cannot say what runs.** `command`, `env`, the share templates and
+`grants_file` are read only from your own config. A folder may choose among profiles you
 already trust and name folders to share — nothing else. `args` reaches argv,
 so it needs `allow_folder_args = true` on the profile.
 
@@ -214,6 +214,50 @@ a folder and it asks once more.
   read the thing.
 - Launching replaces this process, so every check happens first and nothing
   runs afterwards.
+
+#### What a profile actually grants
+
+Since this is not a sandbox, the profile name is all a folder gets to see —
+and a name says nothing. So a profile may point at a file its *builder* wrote,
+stating the grant in plain terms, and `--show` renders it:
+
+```toml
+[profile.sandboxed]
+command     = ["omp-sandboxed"]
+grants_file = "/etc/profiles/per-user/you/share/gwarchive/omp-sandboxed.grants.toml"
+```
+
+```toml
+# written by whatever builds the sandbox, from the same definition
+sandbox        = "omp-sandboxed-ops-nix"
+store          = "whole"            # or "closure"
+network        = "outbound; host-local ports denied except those below"
+packages       = ["git", "nix", "ripgrep"]
+read           = ["$HOME/.ssh/known_hosts", "$GWA_SSH_AUTH_DIR"]
+write          = ["$HOME/.omp", "$HOME/.cache/nix"]
+masked         = ["$HOME/.omp/run"]
+ports          = [3456, 27224]
+share_slots    = 3
+share_rw_slots = 2
+port_slots     = 4
+notes          = ["ssh goes through your forwarded agent"]
+```
+
+`--show` prints that with this launch's shares and ports marked, and counts
+the slots used against their ceiling, so `read 1/3` says whether one more
+`--with` will be refused. `--json` carries the same under `grant`.
+
+Three things make it worth having rather than another file to keep in step:
+
+- **It is generated.** The builder emits it from the definition it builds the
+  sandbox from, so adding a package changes both or neither. A hand-written
+  one is allowed; nothing here can tell.
+- **It cannot grant.** Nothing read from it reaches argv, the environment or
+  the launch. A missing or malformed one still launches — and says so, because
+  a profile that promises a description and has lost it is worth a line.
+- **A folder cannot write it.** `grants_file` is an executable key. A folder
+  able to name its own description could describe itself as narrow and be
+  believed, which is worse than saying nothing.
 
 ## Exit codes
 

@@ -38,6 +38,28 @@ the only thing that runs this suite with the store on PATH.
 """
 
 
+GRANTS = """\
+sandbox = "test-sandbox"
+store = "whole"
+network = "outbound; loopback denied except the ports below"
+packages = ["git", "ripgrep"]
+read = ["$HOME/.ssh/known_hosts"]
+write = ["$HOME/.omp"]
+masked = ["$HOME/.omp/run"]
+ports = [3456]
+share_slots = 3
+share_rw_slots = 2
+port_slots = 4
+notes = ["ssh goes through your forwarded agent"]
+"""
+"""What a sandbox builder writes beside the sandbox it built.
+
+Shaped like the real one from `meridian.nix` rather than minimised, because
+the thing being tested is that a launch and a standing grant render as two
+distinguishable halves of one picture.
+"""
+
+
 @pytest.fixture
 def user_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A real agents.toml, pointed at by $XDG_CONFIG_HOME."""
@@ -45,6 +67,8 @@ def user_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     path = tmp_path / "cfg" / "gwarchive" / "agents.toml"
     path.parent.mkdir(parents=True)
+    grants = path.parent / "grants.toml"
+    grants.write_text(GRANTS, encoding="utf-8")
     path.write_text(
         'default = "plain"\n\n'
         "[profile.plain]\n"
@@ -57,7 +81,20 @@ def user_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "[profile.ported]\n"
         'command = ["echo"]\n'
         'port_args = ["--port", "{port}"]\n'
-        "allow_folder_ports = [18000, 18049]\n",
+        "allow_folder_ports = [18000, 18049]\n\n"
+        # A profile that describes itself, plus one that promises a
+        # description and has lost it. Those read differently and must stay
+        # that way: a profile with nothing to say is not a broken one.
+        "[profile.granted]\n"
+        'command = ["echo"]\n'
+        'share_args = ["--with", "{path}"]\n'
+        'share_rw_args = ["--with-rw", "{path}"]\n'
+        'port_args = ["--port", "{port}"]\n'
+        "allow_folder_ports = [18000, 18049]\n"
+        f'grants_file = "{grants}"\n\n'
+        "[profile.lost-grants]\n"
+        'command = ["echo"]\n'
+        f'grants_file = "{path.parent / "missing.toml"}"\n',
         encoding="utf-8",
     )
     return path
@@ -1016,3 +1053,168 @@ def test_changing_the_ports_needs_a_fresh_approval(archive: Path, folder: Path, 
 
     assert result.exit_code != 0
     assert "approv" in result.output.lower()
+
+
+# ---------------------------------------------------------------------------
+# Grants
+#
+# `profile = "omp-ops-nix"` is a label. What it hands over lives in whatever
+# built the sandbox, and these are the tests that the label stops being the
+# whole answer -- that `--show` says it, that `--json` carries it, and that a
+# profile which cannot describe itself says so rather than looking bare.
+# ---------------------------------------------------------------------------
+
+
+def test_json_carries_the_grant(archive: Path, folder: Path, user_config: Path) -> None:
+    """A standing grant and the slots a launch spends on it, in one payload."""
+    payload = plan("agent", "P0001", "--profile", "granted", "--path", archive)
+    grant = payload["grant"]
+
+    assert grant["state"] == "ok"
+    assert grant["sandbox"] == "test-sandbox"
+    assert grant["store"] == "whole"
+    assert grant["packages"] == ["git", "ripgrep"]
+    assert grant["masked"] == ["$HOME/.omp/run"]
+    assert grant["slots"] == {
+        "read": {"used": 0, "total": 3},
+        "write": {"used": 0, "total": 2},
+        "ports": {"used": 0, "total": 4},
+    }
+
+
+def test_the_grants_json_holds_only_the_standing_half(archive: Path, folder: Path, user_config: Path) -> None:
+    """What this launch spends is the payload's own `shares`, and only there.
+
+    Emitting the share in both places would leave a consumer to guess which
+    copy to believe. `slots` is where the two meet, because used-against-total
+    is the fact neither list carries alone.
+    """
+    (archive / "Project" / "P0002 Second").mkdir(parents=True)
+    payload = plan("agent", "P0001", "--profile", "granted", "--with", "P0002", "--path", archive)
+
+    assert payload["shares"] == [str((archive / "Project" / "P0002 Second").absolute())]
+    assert payload["grant"]["read"] == ["$HOME/.ssh/known_hosts"]
+    assert payload["grant"]["slots"]["read"] == {"used": 1, "total": 3}
+
+
+def test_a_profile_with_nothing_to_say_is_not_a_broken_one(
+    archive: Path, folder: Path, user_config: Path
+) -> None:
+    """`unset` is its own state.
+
+    An unsandboxed profile has no grant to state, and that must read
+    differently from one that promises a description and has lost it --
+    otherwise the state that means "something is wrong" is the state every
+    ordinary profile is in.
+    """
+    assert plan("agent", "P0001", "--path", archive)["grant"]["state"] == "unset"
+
+
+def test_a_grants_file_that_is_gone_is_reported_not_swallowed(
+    archive: Path, folder: Path, user_config: Path
+) -> None:
+    """The launch still happens; the description failing is not the sandbox failing.
+
+    But it is never silent. A profile pointing at a file it cannot read is
+    worth hearing about at the moment it is used, not the next time somebody
+    goes looking.
+    """
+    payload = plan("agent", "P0001", "--profile", "lost-grants", "--path", archive)
+
+    assert payload["grant"]["state"] == "absent"
+    assert payload["grant"]["path"].endswith("missing.toml")
+
+
+def test_a_missing_grants_file_still_launches(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """The sandbox governs the launch; this file only talks about it."""
+    result = run("agent", "P0001", "--profile", "lost-grants", "--path", archive)
+
+    assert result.exit_code == 0, result.output
+    assert len(launches) == 1
+    assert "grant: unavailable" in result.output
+
+
+def test_show_renders_the_grant(archive: Path, folder: Path, user_config: Path) -> None:
+    """The whole point of the flag: the label stops being the answer."""
+    (archive / "Project" / "P0002 Second").mkdir(parents=True)
+    # Ports come from the folder, never the command line -- see the folder
+    # half of agentconf. `--show` resolves without approving, which is the
+    # state you are in when you most want to read this.
+    access(folder, 'profile = "granted"\nports = [18001]\n')
+    result = run("agent", "P0001", "--with", "P0002", "--show", "--path", archive)
+
+    assert result.exit_code == 0, result.output
+    assert "grant (test-sandbox):" in result.output
+    assert "git, ripgrep" in result.output
+    assert "$HOME/.omp/run" in result.output
+    assert "ssh goes through your forwarded agent" in result.output
+    assert "ports 1/4" in result.output
+
+
+def test_show_marks_what_this_launch_filled(archive: Path, folder: Path, user_config: Path) -> None:
+    """A slot's value is not part of the standing grant and must not read as one.
+
+    The two halves answer different questions -- "what does this profile
+    always hand over" and "what did I just add to it" -- and a reader who
+    cannot tell them apart learns neither.
+    """
+    (archive / "Project" / "P0002 Second").mkdir(parents=True)
+    result = run("agent", "P0001", "--profile", "granted", "--with", "P0002", "--show", "--path", archive)
+
+    marked = [line for line in result.output.splitlines() if "this launch" in line]
+    assert any("P0002 Second" in line for line in marked)
+    assert not any("known_hosts" in line for line in marked)
+
+
+def test_show_spells_out_what_a_whole_store_costs(archive: Path, folder: Path, user_config: Path) -> None:
+    """`store = "whole"` is the most important fact about the grant.
+
+    It is what `allowNix` does -- a path-by-path allowlist traded for all of
+    /nix/store -- and its consequence is that the package list stops being a
+    boundary. Rendered as the bare word `whole`, that would sit in the one
+    place nobody reads.
+    """
+    result = run("agent", "P0001", "--profile", "granted", "--show", "--path", archive)
+
+    assert "WHOLE of /nix/store" in result.output
+    assert "stops bounding what can run" in result.output
+    # Once, not twice: the block opens with the same sentence the one-line
+    # summary carries, and printing both reads as a rendering bug.
+    assert result.output.count("WHOLE of /nix/store") == 1
+
+
+def test_show_counts_the_slots_against_their_ceiling(archive: Path, folder: Path, user_config: Path) -> None:
+    """ "2 of 3" says whether one more `--with` will be refused."""
+    (archive / "Project" / "P0002 Second").mkdir(parents=True)
+    result = run("agent", "P0001", "--profile", "granted", "--with", "P0002", "--show", "--path", archive)
+
+    assert "read 1/3" in result.output
+    assert "write 0/2" in result.output
+
+
+def test_a_plain_launch_names_the_store_exposure(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """One line, not the whole table -- but not nothing either.
+
+    `--show` is where the full rendering lives, so a launch report stays
+    short. "The whole of /nix/store" is not a detail, though, and it is the
+    line that would have told you.
+    """
+    result = run("agent", "P0001", "--profile", "granted", "--path", archive)
+
+    assert "grant: test-sandbox" in result.output
+    assert "WHOLE of /nix/store" in result.output
+    # The full rendering is --show's; a launch does not print the path lists.
+    assert "$HOME/.omp/run" not in result.output
+
+
+def test_a_profile_without_a_grant_adds_no_line(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """Nothing to say reads as nothing said, not as an empty section."""
+    result = run("agent", "P0001", "--path", archive)
+
+    assert "grant" not in result.output
