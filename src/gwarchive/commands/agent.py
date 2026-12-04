@@ -571,7 +571,14 @@ def _grant_rows(view: _GrantView) -> list[tuple[str, list[str]]]:
     if grant.network:
         rows.append(("network", [grant.network]))
     if grant.packages:
-        rows.append(("packages", textwrap.wrap(", ".join(grant.packages), width=_GRANT_WRAP)))
+        # break_on_hyphens=False, or `pi-meridian-extension` folds into
+        # `pi-` and `meridian-extension` and reads as two packages.
+        rows.append(
+            (
+                "packages",
+                textwrap.wrap(", ".join(grant.packages), width=_GRANT_WRAP, break_on_hyphens=False),
+            )
+        )
     for label, standing, filled in (
         ("read", grant.read, view.shares),
         ("write", grant.write, view.shares_rw),
