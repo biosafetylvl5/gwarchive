@@ -9,7 +9,7 @@ whatever confined it, on its next launch.
 Hence the split this module exists to enforce. Keys divide into two kinds:
 
     executable   command, env, share_args, share_rw_args, exec,
-                 port_args, allow_folder_ports
+                 port_args, allow_folder_ports, grants_file
     declarative  profile, share, share_rw
     opt-in       args, ports -- see below
 
@@ -73,7 +73,16 @@ USER_CONFIG_NAME = "agents.toml"
 """The per-user file, under ``$XDG_CONFIG_HOME/gwarchive`` or ``~/.config/gwarchive``."""
 
 EXECUTABLE_KEYS = frozenset(
-    {"command", "env", "share_args", "share_rw_args", "exec", "port_args", "allow_folder_ports"}
+    {
+        "command",
+        "env",
+        "share_args",
+        "share_rw_args",
+        "exec",
+        "port_args",
+        "allow_folder_ports",
+        "grants_file",
+    }
 )
 """Keys that decide what runs. User config only -- see the module docstring."""
 
@@ -116,6 +125,10 @@ class Profile:
     #: is the bound that makes a folder-named port safe, and it lives here,
     #: in the file a launched agent cannot write.
     folder_ports: tuple[int, int] | None = None
+    #: Where this profile's `Grant` is written down. Executable, like the
+    #: rest: a folder that could name its own description could describe
+    #: itself as narrow and be believed. See `read_grants`.
+    grants_file: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -399,6 +412,27 @@ def _port_range(value: object, profile: str) -> tuple[int, int] | None:
     return (ports[0], ports[1])
 
 
+def _grants_file(value: object, profile: str) -> Path | None:
+    """``grants_file = "..."``: where this profile's `Grant` is written down.
+
+    Expanded for ``~`` and nothing else. No shell variables, same as every
+    other template in this module, and no resolution against the archive:
+    this names a file on the trusted side of the split, and a relative one
+    would mean a different file depending on where `g agent` was run.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value:
+        raise ConfigError(f"profile {profile!r}: 'grants_file' must be a path")
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        raise ConfigError(
+            f"profile {profile!r}: 'grants_file' must be an absolute path, "
+            f"or a relative one names a different file per launch"
+        )
+    return path
+
+
 def default_profile_name(data: Mapping[str, object]) -> str | None:
     """The user config's ``default``, if it names one."""
     value = data.get("default")
@@ -440,6 +474,7 @@ def select_profile(data: Mapping[str, object], name: str) -> Profile:
         allow_folder_args=allow_args if isinstance(allow_args, bool) else False,
         port_args=_strings(entry.get("port_args"), "port_args") or (),
         folder_ports=_port_range(entry.get("allow_folder_ports"), name),
+        grants_file=_grants_file(entry.get("grants_file"), name),
     )
 
 
@@ -560,6 +595,132 @@ def build_argv(
         argv.extend(substitute(profile.port_args, facts, port=number))
     argv.extend(extra)
     return argv
+
+
+# ---------------------------------------------------------------------------
+# Grants
+#
+# A profile says what to RUN. It does not say what the thing it runs will be
+# able to reach, and for a sandbox that is the only question worth asking --
+# `profile = "omp-ops-nix"` is a name, and reading it takes you to this file,
+# then to whatever built the sandbox, then to that tool's source to learn that
+# one flag swapped a package allowlist for the whole store.
+#
+# So a profile may point at a file its BUILDER wrote, stating the grant in
+# plain terms, and `g agent --show` renders it. Three properties make this
+# worth having rather than another thing to keep in step:
+#
+#   it is generated   The builder emits it from the same definition it builds
+#                     the sandbox from, so adding a package changes both or
+#                     neither. A hand-written one is allowed and is honest
+#                     about being hand-written: nothing here can tell.
+#   it cannot grant   Nothing read here reaches argv, the environment or the
+#                     launch. It is displayed. A wrong file misleads, which is
+#                     why the reader refuses rather than drops -- but it
+#                     cannot widen anything.
+#   a folder cannot   `grants_file` is an executable key. A folder that could
+#     write it        name its own description could describe itself as narrow
+#                     and be believed, which is worse than saying nothing.
+#
+# The reader is strict where `read_access` is tolerant, and the asymmetry is
+# deliberate. A folder config that is not ours must be ignored, because the
+# name is unreserved. A grants file is named explicitly by your own config, so
+# there is no "not ours" case -- and a field dropped for being the wrong type
+# would make the rendered grant NARROWER than the real one, which is the one
+# direction a description must never fail in. Unknown keys are ignored, so a
+# newer builder may add fields without breaking an older `g agent`.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Grant:
+    """What a profile's sandbox hands over, as whatever built it declared.
+
+    Descriptive throughout. Paths are written exactly as the builder declared
+    them -- ``$HOME/.omp``, ``$GWA_SSH_AUTH_DIR`` -- because that is what is
+    auditable; expanding them here would invent a resolution nothing performs.
+
+    The three ``*_slots`` counts are the ceiling a launch fills: a sandbox
+    declares a fixed number of share and port slots when it is built, and
+    `Resolution` says how many this launch spends. Showing both is the point --
+    "2 of 3" is a fact about the grant that neither half knows alone.
+    """
+
+    sandbox: str = ""
+    #: ``closure`` (only the packages below are reachable) or ``whole`` (every
+    #: path in the store is). Free text otherwise, rendered as written.
+    store: str = ""
+    network: str = ""
+    packages: tuple[str, ...] = ()
+    read: tuple[str, ...] = ()
+    write: tuple[str, ...] = ()
+    masked: tuple[str, ...] = ()
+    ports: tuple[int, ...] = ()
+    share_slots: int = 0
+    share_rw_slots: int = 0
+    port_slots: int = 0
+    #: Free-text lines the builder wanted shown with the grant: the things a
+    #: path list cannot say, like which of these arrive through a forwarded
+    #: agent socket rather than as a readable key.
+    notes: tuple[str, ...] = ()
+
+
+def _count(value: object, key: str) -> int:
+    """A non-negative integer field, 0 if absent, ConfigError otherwise.
+
+    Booleans are rejected for the reason `_ports` rejects them: `isinstance(
+    True, int)` is true in Python, so ``share_slots = true`` would otherwise
+    read as one slot.
+    """
+    if value is None:
+        return 0
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ConfigError(f"{key!r} must be a count (0 or more)")
+    return int(value)
+
+
+def _text(value: object, key: str) -> str:
+    """A string field, empty if absent, ConfigError otherwise."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ConfigError(f"{key!r} must be a string")
+    return value
+
+
+def read_grants(path: Path) -> tuple[str, Grant | None, str | None]:
+    """A profile's grants file: ``absent`` / ``corrupt`` / ``ok``.
+
+    The third element is why, and only when ``corrupt``. It is returned rather
+    than raised because a profile that cannot DESCRIBE itself still runs: the
+    launch is governed by the sandbox and not by this file, and refusing to
+    start an agent over a malformed description would be the tail wagging the
+    dog. What it must never do is fail SILENTLY, so the state travels out to
+    the display and is shown there instead.
+    """
+    state, data = _load(path)
+    if state == "absent":
+        return "absent", None, None
+    if data is None:
+        return "corrupt", None, "not readable as TOML"
+    try:
+        grant = Grant(
+            sandbox=_text(data.get("sandbox"), "sandbox"),
+            store=_text(data.get("store"), "store"),
+            network=_text(data.get("network"), "network"),
+            packages=_strings(data.get("packages"), "packages") or (),
+            read=_strings(data.get("read"), "read") or (),
+            write=_strings(data.get("write"), "write") or (),
+            masked=_strings(data.get("masked"), "masked") or (),
+            ports=_ports(data.get("ports"), "ports") or (),
+            share_slots=_count(data.get("share_slots"), "share_slots"),
+            share_rw_slots=_count(data.get("share_rw_slots"), "share_rw_slots"),
+            port_slots=_count(data.get("port_slots"), "port_slots"),
+            notes=_strings(data.get("notes"), "notes") or (),
+        )
+    except ConfigError as exc:
+        return "corrupt", None, str(exc)
+    return "ok", grant, None
 
 
 # ---------------------------------------------------------------------------

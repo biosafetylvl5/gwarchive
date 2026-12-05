@@ -1147,3 +1147,149 @@ def test_a_folder_naming_port_args_is_refused(tmp_path: Path) -> None:
     )
 
     assert agentconf.read_access(tmp_path)[:2] == ("forbidden", None)
+
+
+# ---------------------------------------------------------------------------
+# Grants
+#
+# A grants file only ever DESCRIBES. Nothing read from one reaches argv, the
+# environment or the launch, so the tests here are about honesty rather than
+# authority: that a field cannot go missing quietly, that a profile without
+# one is not the same as a profile that lost one, and that a folder cannot
+# write its own description.
+#
+# `grants_file` being refused in `.access.toml` is covered already, by the
+# parametrized test over every executable key above.
+# ---------------------------------------------------------------------------
+
+
+GRANTS = """\
+sandbox = "omp-sandboxed-ops-nix"
+store = "whole"
+network = "outbound"
+packages = ["git", "nix", "ripgrep"]
+read = ["$HOME/.ssh/known_hosts"]
+write = ["$HOME/.omp"]
+masked = ["$HOME/.omp/run"]
+ports = [3456, 27224]
+share_slots = 3
+share_rw_slots = 2
+port_slots = 4
+notes = ["ssh goes through your forwarded agent"]
+"""
+
+
+def test_grants_round_trip(tmp_path: Path) -> None:
+    """Every field, so a renaming in the dataclass cannot silently stop reading one."""
+    state, grant, reason = agentconf.read_grants(write(tmp_path / "g.toml", GRANTS))
+
+    assert (state, reason) == ("ok", None)
+    assert grant == agentconf.Grant(
+        sandbox="omp-sandboxed-ops-nix",
+        store="whole",
+        network="outbound",
+        packages=("git", "nix", "ripgrep"),
+        read=("$HOME/.ssh/known_hosts",),
+        write=("$HOME/.omp",),
+        masked=("$HOME/.omp/run",),
+        ports=(3456, 27224),
+        share_slots=3,
+        share_rw_slots=2,
+        port_slots=4,
+        notes=("ssh goes through your forwarded agent",),
+    )
+
+
+def test_grants_paths_are_not_expanded(tmp_path: Path) -> None:
+    """`$HOME` stays `$HOME`.
+
+    The sandbox expands these itself, at launch, from its own environment.
+    Expanding them here would invent a resolution nothing performs, and the
+    unexpanded form is the one that can be checked against what built it.
+    """
+    _, grant, _ = agentconf.read_grants(write(tmp_path / "g.toml", GRANTS))
+
+    assert grant is not None
+    assert grant.write == ("$HOME/.omp",)
+
+
+def test_grants_absent_is_not_corrupt(tmp_path: Path) -> None:
+    """Two different things to say, and the display says them differently."""
+    assert agentconf.read_grants(tmp_path / "missing.toml") == ("absent", None, None)
+
+
+def test_grants_that_are_not_toml_are_corrupt(tmp_path: Path) -> None:
+    state, grant, reason = agentconf.read_grants(write(tmp_path / "g.toml", "store = [unclosed\n"))
+
+    assert (state, grant) == ("corrupt", None)
+    assert reason == "not readable as TOML"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'packages = "git"',
+        "read = [3]",
+        "store = 3",
+        "share_slots = true",
+        "share_slots = -1",
+        "ports = [70000]",
+    ],
+    ids=[
+        "strings-not-a-list",
+        "list-of-wrong-type",
+        "text-of-wrong-type",
+        "bool-count",
+        "negative-count",
+        "not-a-port",
+    ],
+)
+def test_a_field_of_the_wrong_type_refuses_the_whole_file(tmp_path: Path, body: str) -> None:
+    """Strict where `read_access` is tolerant, and the asymmetry is the point.
+
+    A folder config that is not ours must be ignored, because the name is
+    unreserved. A grants file is named by your own config, so there is no "not
+    ours" case -- and a field dropped for being the wrong type would render
+    the grant NARROWER than the real one. That is the single direction a
+    description must never fail in.
+    """
+    state, grant, reason = agentconf.read_grants(write(tmp_path / "g.toml", body + "\n"))
+
+    assert (state, grant) == ("corrupt", None)
+    assert reason
+
+
+def test_grants_ignore_keys_they_do_not_know(tmp_path: Path) -> None:
+    """Forward compatibility: a newer builder may add fields.
+
+    The generator and the reader ship separately -- one in a nix
+    configuration, one in this package -- so a `g` from before a field existed
+    has to keep working rather than call the file corrupt.
+    """
+    state, grant, _ = agentconf.read_grants(write(tmp_path / "g.toml", GRANTS + 'something_new = "x"\n'))
+
+    assert state == "ok"
+    assert grant is not None
+    assert grant.sandbox == "omp-sandboxed-ops-nix"
+
+
+def test_grants_file_must_be_absolute() -> None:
+    """A relative one names a different file depending on where `g agent` ran."""
+    data = {"profile": {"p": {"command": ["x"], "grants_file": "grants.toml"}}}
+
+    with pytest.raises(ConfigError, match="absolute"):
+        agentconf.select_profile(data, "p")
+
+
+def test_grants_file_expands_a_leading_tilde(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    data = {"profile": {"p": {"command": ["x"], "grants_file": "~/share/g.toml"}}}
+
+    assert agentconf.select_profile(data, "p").grants_file == tmp_path / "share" / "g.toml"
+
+
+def test_a_profile_may_describe_nothing() -> None:
+    """`omp-bare` runs an unsandboxed agent; there is no grant to state."""
+    data = {"profile": {"p": {"command": ["x"]}}}
+
+    assert agentconf.select_profile(data, "p").grants_file is None

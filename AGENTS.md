@@ -189,11 +189,11 @@ to its own project could have arbitrary argv executed as you, outside whatever
 confined it, on the next launch. So keys split by capability, and
 `agentconf.py` is where that is enforced:
 
-| Kind        | Read from                     | Keys                                                                                       |
-| ----------- | ----------------------------- | ------------------------------------------------------------------------------------------ |
-| executable  | `agents.toml` only            | `command`, `env`, `share_args`, `share_rw_args`, `exec`, `port_args`, `allow_folder_ports` |
-| declarative | either                        | `profile`, `share`, `share_rw`                                                             |
-| opt-in      | either, if the profile allows | `args`, `ports`                                                                            |
+| Kind        | Read from                     | Keys                                                                                                      |
+| ----------- | ----------------------------- | --------------------------------------------------------------------------------------------------------- |
+| executable  | `agents.toml` only            | `command`, `env`, `share_args`, `share_rw_args`, `exec`, `port_args`, `allow_folder_ports`, `grants_file` |
+| declarative | either                        | `profile`, `share`, `share_rw`                                                                            |
+| opt-in      | either, if the profile allows | `args`, `ports`                                                                                           |
 
 **`ports` is bounded, not granted.** A folder's tests bind an ephemeral
 loopback port and connect to it, so no fixed list predicts them and the folder
@@ -244,6 +244,21 @@ descriptor. Do not put a `Path.is_file()` or `is_symlink()` back in front of
 it — a check of the NAME describes whatever the name pointed at then, in a
 directory the agent can write. `O_NONBLOCK` is there for a FIFO of that name,
 which would otherwise hang every launch in the folder.
+
+**A profile may describe what it grants, and the description cannot grant.**
+`grants_file` points at a TOML file its BUILDER wrote -- `meridian.nix`
+generates one per sandbox from the same attrset it builds the sandbox from, so
+adding a package changes both or neither. `--show` renders it with this
+launch's shares and ports marked and the slots counted against their ceiling;
+`--json` carries it under `grant`. The reader is strict where `read_access` is
+tolerant, and the asymmetry is the point: a folder file that is not ours must
+be ignored because the name is unreserved, while a grants file is named by
+your own config, so a field dropped for being the wrong type would render the
+grant NARROWER than it is -- the one direction a description must never fail
+in. Unknown keys are ignored, because the generator and the reader ship
+separately. `absent` and `unset` are different states and stay that way: a
+profile with nothing to say is not one that lost its description, and the
+second gets a line at every launch.
 
 Three rules the command keeps, each of which has already been broken once:
 

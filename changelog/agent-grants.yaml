@@ -1,0 +1,37 @@
+enhancement:
+  - title: "a profile can say what it grants, and `g agent --show` renders it"
+    description: |
+      `profile = "omp-ops-nix"` is a label. Finding out what it hands over
+      meant reading `agents.toml`, then whatever built the sandbox, then that
+      tool's source to learn that one flag traded a package allowlist for the
+      whole of `/nix/store`. A profile may now point at a file its BUILDER
+      wrote -- `grants_file` -- stating the grant in plain terms: packages,
+      the directories it can read, write and cannot see, the ports, the store
+      exposure, and free-text notes for the things a path list cannot say.
+
+      `--show` renders it with this launch's shares and ports marked `<- this
+      launch`, and counts the slots used against their ceiling, so `read 1/3`
+      says whether one more `--with` will be refused. A plain launch gets one
+      line, which is the line that says `the WHOLE of /nix/store`. `--json`
+      carries the same under `grant`, with the standing half only -- what this
+      launch spends is already the payload's `shares` and `ports`.
+
+      Nothing read from a grants file reaches argv, the environment or the
+      launch, so a missing or malformed one still launches and says so rather
+      than failing silently. `grants_file` is an executable key: a folder able
+      to name its own description could describe itself as narrow and be
+      believed. The reader refuses a field of the wrong type rather than
+      dropping it, because a dropped field renders the grant NARROWER than it
+      is, and ignores keys it does not know, because the generator and the
+      reader ship separately.
+    files:
+      added:
+        - changelog/agent-grants.yaml
+      deleted: []
+      modified:
+        - src/gwarchive/agentconf.py
+        - src/gwarchive/commands/agent.py
+        - tests/test_agentconf.py
+        - tests/test_agent_cmd.py
+        - README.md
+        - AGENTS.md
