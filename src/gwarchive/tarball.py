@@ -334,14 +334,23 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
                 refused += 1
                 continue
             target = folder / info.name
-            # Unlinked, not truncated in place: resolve() cannot see a hard link, and tarfile's 'wb'
-            # would rewrite the shared inode, changing a file outside the folder.
-            if info.isfile() and os.path.lexists(target) and not target.is_dir():
-                target.unlink()
-            if hasattr(tarfile, "data_filter"):
-                archive.extract(info, path=str(folder), filter="data")
-            else:  # pragma: no cover -- Python 3.11.0 to 3.11.3
-                archive.extract(info, path=str(folder))
+            try:
+                # Unlinked, not truncated in place: resolve() cannot see a hard link, and tarfile's 'wb'
+                # would rewrite the shared inode, changing a file outside the folder.
+                if info.isfile() and os.path.lexists(target) and not target.is_dir():
+                    target.unlink()
+                if hasattr(tarfile, "data_filter"):
+                    archive.extract(info, path=str(folder), filter="data")
+                else:  # pragma: no cover -- Python 3.11.0 to 3.11.3
+                    archive.extract(info, path=str(folder))
+            except OSError as exc:
+                # A read-only file, a directory where the member is a file, or a
+                # full disk. Whoever called this has not touched the tombstone
+                # yet, so the recorded copy is still there to retry from.
+                raise die(
+                    f"Could not unpack {info.name} into {folder.name}: {exc.strerror or exc}",
+                    fix=f'chmod -R u+w "{folder}"   # then retry; the remote copy is untouched',
+                ) from exc
             written += 1
     if refused:
         noun = "member" if refused == 1 else "members"

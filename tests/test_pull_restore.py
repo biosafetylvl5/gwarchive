@@ -82,3 +82,26 @@ def test_pull_downloads_from_remote(archive: Path, rclone: Callable[..., list[li
     assert calls[0][0] == "copy"
     assert calls[0][1] == "nas:archive/Project/P0001 Alpha"
     assert calls[0][2] == str(archive / "Project" / "P0001 Alpha")
+
+
+def test_pull_reports_a_member_it_cannot_unpack(
+    archive: Path,
+    tmp_path: Path,
+    sample: Path,
+    rclone_local: list[list[str]],
+    gzip_codec: None,
+) -> None:
+    """A local file squatting where the archive has a directory raised OSError
+    straight out of the extraction, so `pull --yes` printed a traceback over a
+    half-overwritten folder instead of a message.
+    """
+    remote = tmp_path / "remote"
+    assert run("offload", "P1", "--remote", remote, "--yes", "--path", archive).exit_code == 0
+    (sample / "sub").write_text("in the way\n")
+
+    result = run("pull", "P1", "--yes", "--path", archive)
+
+    assert result.exit_code == 1
+    assert "Could not unpack sub into P0001 Alpha [draft]: File exists" in result.stderr
+    assert "remote copy is untouched" in result.stderr
+    assert isinstance(result.exception, SystemExit)

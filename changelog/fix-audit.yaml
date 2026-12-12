@@ -325,3 +325,32 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "pull and restore name the member they could not unpack instead of printing a traceback"
+    description: |
+      `extract_archive` unlinked and wrote each member with no OSError
+      handling, so anything the filesystem refused -- a read-only file or
+      directory, a local file sitting where the archive has a directory, or a
+      disk that filled up -- escaped `archive.extract` as a raw exception.
+      `pull --yes` and `restore --yes` printed a Typer traceback and exited
+      with the folder half overwritten, naming neither the member nor the
+      cause.
+
+      Each member's unlink and write is now wrapped like `create_archive`
+      already wrapped packing: the failure becomes a message naming the
+      member and the folder, with the OS reason, and a hint that the recorded
+      remote copy is untouched -- the tombstone has not been cleared at this
+      point -- so fixing the permission and retrying the same command
+      finishes the unpack.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
