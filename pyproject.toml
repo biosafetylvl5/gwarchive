@@ -108,7 +108,7 @@ gwarchive = "gwarchive.__main__:main"
 # Extras AND dependency groups, with each list written exactly once.
 #
 # The extras exist for pip-shaped installs -- ci-pipeline.yaml runs
-# `uv pip install -e .[doc,lint,test]`, which cannot see a dependency group.
+# `uv pip install -e .[lint,test]`, which cannot see a dependency group.
 # The groups exist for uv: `uv sync --group test` is what tests.yaml and
 # static.yaml install from the lock. Extras are published metadata, so these
 # appear on PyPI as `gwarchive[test]` and friends; that is the accepted cost of
@@ -121,8 +121,7 @@ gwarchive = "gwarchive.__main__:main"
 #
 # The group split keeps `release` (brassy pulls pydantic, pygit2 and
 # dateparser) out of the four-leg test matrix, where it would multiply install
-# time to support a job that does not run there. `doc` is in no group, `dev`
-# included: sphinx is not something every `uv sync` should install.
+# time to support a job that does not run there.
 # ---------------------------------------------------------------------------
 [project.optional-dependencies]
 test = [
@@ -141,14 +140,6 @@ lint = [
     "ruff",
     "vulture",
     "typos",
-]
-# What ci-pipeline.yaml's docs build needs: Sphinx plus the extensions and
-# theme a conf.py for this project would name.
-doc = [
-    "sphinx",
-    "myst-parser",
-    "sphinx-rtd-theme",
-    "sphinx-copybutton",
 ]
 
 [dependency-groups]
@@ -194,7 +185,6 @@ include = [
     "/src",
     "/tests",
     "/scripts",
-    "/docs",
     "/README.md",
     "/LICENSE",
     "/.ruff.toml",

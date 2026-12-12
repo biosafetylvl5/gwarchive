@@ -541,3 +541,42 @@ bug fix:
     date:
       start: null
       finish: null
+
+removal:
+  - title: "the `doc` extra and the docs build are gone"
+    description: |
+      The `sphinx/` tree and the `docs/` directory were deleted a while ago,
+      but the machinery around them was not. `gwarchive[doc]` still resolved
+      to sphinx, myst-parser, sphinx-rtd-theme and sphinx-copybutton -- four
+      packages installed on every leg of ci-pipeline.yaml's test matrix for a
+      "Build docs" step gated on `hashFiles('sphinx/conf.py')`, a condition
+      that could never be true. The extra is gone from published metadata, so
+      `pip install gwarchive[doc]` now fails as it should have all along, and
+      the docs build and its artifact upload are gone from CI.
+
+      Also removed: the `Docs edited or not needed` workflow, which asserted on
+      changes under `sphinx/`; `/docs` in the sdist allowlist; and
+      PLAN-GIT.md, a draft for a `git` command group that was built differently
+      (git pushes happen inside `push`/`offload` through `gitrepo` and
+      `forge`). The nix note in AGENTS.md said no CI job runs nix, which
+      nix.yaml has made false; it now points at nix.yaml and keeps the advice
+      to run `nix build` locally first.
+    files:
+      added: []
+      deleted:
+        - PLAN-GIT.md
+        - .github/workflows/check-if-docs-added.yaml
+      modified:
+        - changelog/fix-audit.yaml
+        - pyproject.toml
+        - uv.lock
+        - .github/workflows/ci-pipeline.yaml
+        - .github/workflows/nix.yaml
+        - AGENTS.md
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

@@ -47,8 +47,9 @@ the whole tree, because the repo root holds a private `.gwarchive-offload.json`.
 Keep it in step with the tree: a test that reads a new repo file needs that file
 listed, and a listed path that no longer exists fails evaluation outright, so
 `nix run github:biosafetylvl5/gwarchive` breaks. Deleting `docs/` did exactly
-that. No CI job runs nix, so run `nix build` after adding, moving or deleting
-anything at the top level.
+that. `nix.yaml` runs `nix build` in CI on every push and pull request, and
+running it locally after adding, moving or deleting anything at the top level
+catches it before you push.
 
 ## The two rules
 
