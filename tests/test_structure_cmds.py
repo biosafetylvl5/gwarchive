@@ -75,6 +75,23 @@ def test_allocate_subnumber_refuses_to_overflow(archive: Path) -> None:
     assert "full" in result.stderr
 
 
+def test_mksub_numbers_each_new_subfolder_in_sequence(archive: Path) -> None:
+    """Always returning 1 would hand the second subfolder .01 again, so two
+    siblings would claim one prefix.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    parent = archive / "Project" / "P0001 Alpha"
+
+    for name in ("Notes", "More", "Last"):
+        assert run("mksub", "P1", name, "--path", archive).exit_code == 0
+
+    assert sorted(p.name for p in parent.iterdir()) == [
+        "P0001.01 Notes",
+        "P0001.02 More",
+        "P0001.03 Last",
+    ]
+
+
 def test_init_is_idempotent(archive: Path) -> None:
     result = run("init", "--path", archive)
     assert result.exit_code == 0

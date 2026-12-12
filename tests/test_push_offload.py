@@ -1583,6 +1583,39 @@ def test_offload_keeps_back_a_file_changed_after_the_snapshot(
     assert (folder / "late.txt").read_text() == "arrived after the snapshot\n"
 
 
+def test_offload_keeps_back_a_file_edited_after_the_snapshot(
+    archive: Path,
+    rclone: Callable[..., list[list[str]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Presence in the manifest is not enough: a path the snapshot still knows
+    but whose bytes changed since must survive, because the upload carried the
+    newer bytes and deleting them would lose the only copy that has them.
+    """
+    rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    doc = folder / "doc.txt"
+    doc.write_text("data\n")
+
+    from gwarchive.commands import upload
+
+    real_snapshot = upload.snapshot_manifest
+
+    def spy_snapshot(target: Path) -> dict[str, tuple[int, int]]:
+        manifest = real_snapshot(target)
+        # Same path, different size and mtime, landing after the snapshot.
+        (target / "doc.txt").write_text("edited after the snapshot\n")
+        return manifest
+
+    monkeypatch.setattr(upload, "snapshot_manifest", spy_snapshot)
+
+    res = run("offload", "P1", "--remote", "nas:archive", "--yes", "--no-compress", "--path", archive)
+    assert res.exit_code == 0
+    assert "changed or appeared" in res.stderr
+    assert doc.read_text() == "edited after the snapshot\n"
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root unlinks from a read-only directory")
 def test_offload_reports_a_file_the_filesystem_refused_to_delete(
     archive: Path,

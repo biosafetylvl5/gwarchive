@@ -3,7 +3,9 @@
 Fixtures live in conftest.py.
 """
 
+import io
 import shutil
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -23,6 +25,25 @@ def test_extraction_refuses_members_that_escape_the_folder(tmp_path: Path) -> No
     assert [p.name for p in dest.rglob("*")] == ["good.txt"]
     assert not (tmp_path / "escape.txt").exists()
     assert not (tmp_path / "up.txt").exists()
+
+
+def test_extraction_refuses_a_member_under_a_symlinked_subfolder(tmp_path: Path) -> None:
+    """`sub/x.txt` passes every textual check -- no absolute path, no `..` --
+    and still lands outside the folder, because `sub` already points there.
+    Only resolving the joined path sees it.
+    """
+    (tmp_path / "outside").mkdir()
+    obj = tmp_path / "linked.tar.gz"
+    with tarfile.open(obj, "w:gz") as tar:
+        info = tarfile.TarInfo("sub/x.txt")
+        info.size = 1
+        tar.addfile(info, io.BytesIO(b"x"))
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "sub").symlink_to("../outside")
+
+    assert tarball.extract_archive(obj, dest, "tar.gz") == 0
+    assert not (tmp_path / "outside" / "x.txt").exists()
 
 
 def test_extraction_drops_reserved_members(tmp_path: Path) -> None:
