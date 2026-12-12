@@ -1719,3 +1719,57 @@ def test_offload_json_dry_run_is_unaffected(
     res = run("offload", "P1", "--remote", "nas:archive", "--json", "--dry-run", "--path", archive)
     assert res.exit_code == 0
     assert json.loads(res.stdout)
+
+
+# ---------------------------------------------------------------------------
+# A second shell offloading a folder further down the batch
+#
+# Every tombstone was read once, before the prompt. When another shell
+# offloaded a later folder in the meantime, that folder held nothing but its
+# tombstone: this run packed a 0-member archive (verify passes 0 == 0) and
+# rebuilt the version index from its stale copy, so the other shell's version
+# vanished -- `restore` came back empty, and --keep 1 could delete the real
+# copy on the remote.
+# ---------------------------------------------------------------------------
+
+
+def test_offload_rereads_a_tombstone_a_second_shell_rewrote_mid_batch(
+    archive: Path,
+    rclone: Callable[..., list[list[str]]],
+    gzip_codec: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The prompt is a long wait; what came before it is not still true after."""
+    rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    run("create", "P", "Beta", "--path", archive)
+    (archive / "Project" / "P0001 Alpha" / "doc.txt").write_text("alpha\n")
+    beta = archive / "Project" / "P0002 Beta"
+    (beta / "doc.txt").write_text("beta\n")
+
+    from rich.text import Text
+
+    from gwarchive.commands import upload
+
+    real_confirm = upload.confirm_destructive
+    theirs: list[dict[str, object]] = []
+    fired: list[bool] = []
+
+    def spy_confirm(summary: str | Text, prompt: str, *, yes: bool) -> bool:
+        # Shell B, offloading P2 while A waits to start on P1. Marked first:
+        # B's own offload calls through here too.
+        if not fired:
+            fired.append(True)
+            assert run("offload", "P2", "--remote", "nas:other", "--yes", "--path", archive).exit_code == 0
+            arch = (tombstone.read_tombstone(beta) or {})["archive"]
+            theirs.extend(arch["versions"])  # type: ignore[index]
+        return real_confirm(summary, prompt, yes=yes)
+
+    monkeypatch.setattr(upload, "confirm_destructive", spy_confirm)
+
+    res = run("offload", "P", "--remote", "nas:archive", "--yes", "--path", archive)
+    assert res.exit_code == 0
+
+    ours = (tombstone.read_tombstone(beta) or {})["archive"]["versions"]  # type: ignore[index]
+    assert ours == theirs
+    assert theirs and all(int(str(v["member_count"])) > 0 for v in theirs)

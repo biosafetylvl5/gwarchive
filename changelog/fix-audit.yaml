@@ -28,3 +28,33 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "offload re-reads each folder's tombstone, so a second shell cannot lose its version"
+    description: |
+      Every tombstone was read once, before the confirmation prompt. A
+      shell waiting at that prompt, or already working through an earlier
+      folder, then reached a folder another shell had offloaded in the
+      meantime: the folder held nothing but its tombstone, so it packed a
+      0-member archive (verification passes 0 == 0), and the version index
+      was rebuilt from the stale copy taken before the prompt. The other
+      shell's real version disappeared from the index -- `restore` brought
+      back an empty folder, and the default `--keep 1` could prune the real
+      object on the remote.
+
+      The non-dry-run loop now re-reads each folder's tombstone with the
+      same strict reader at the top of its turn and uses that value for
+      everything after. A folder that is now offloaded, or that holds no
+      files to archive, is skipped with the caption the pre-prompt check
+      already prints, so it is left alone and its index is untouched.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

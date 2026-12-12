@@ -479,6 +479,22 @@ def offload(
     results: list[dict[str, object]] = []
 
     for cat_name, folder, existing_meta, _offloaded, size, file_count in states:
+        if not dry_run:
+            # Another shell may have offloaded this folder while this one sat
+            # at the prompt or worked on an earlier one. Its tombstone is then
+            # the only local file left and holds that run's versions: packing
+            # the leftover would record a 0-member archive over them.
+            existing_meta = require_tombstone(folder, base_path)
+            if existing_meta.get("offloaded_at"):
+                if not as_json:
+                    caption(f"Skipped {display(folder, base_path)} -- already offloaded")
+                continue
+            size, file_count = compute_folder_stats(folder)
+            if file_count == 0:
+                if not as_json:
+                    caption(f"Skipped {display(folder, base_path)} -- nothing to offload")
+                continue
+
         pfx = folder_prefix(folder.name) or ""
         desc = folder_descriptor(folder.name) or ""
         prior_arch = existing_meta.get("archive")
