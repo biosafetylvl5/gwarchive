@@ -630,6 +630,35 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a push uploads large-file objects for the commits it classified, not for every local ref"
+    description: |
+      The large-file upload ran `git lfs push --all <url>` with no refs, which
+      means every local ref as it is at push time, not the shas the pre-flight
+      had just classified. A branch rewritten or reset between classification
+      and the push therefore uploaded the objects of whatever it pointed at
+      then: the server held the pushed commit with its objects missing, and
+      objects for refs nobody chose to send went up as well. A working-tree
+      commit then needed a second call of its own.
+
+      One call now names the shas chosen at pre-flight -- the pushed and
+      forced refs' local commits, plus the `--wip` commit -- so `--all` covers
+      exactly what those commits reach. When there is nothing to send the
+      upload is skipped entirely, because `--all` with no refs falls back to
+      every local ref.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - changelog/fix-audit.yaml
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
 
 removal:
   - title: "the `doc` extra and the docs build are gone"

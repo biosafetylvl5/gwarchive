@@ -862,15 +862,22 @@ def _lfs_push(run: GitRun, repo: Repo, wip_sha: str | None) -> bool:
     assert repo.repo
     if not repo.lfs_used or repo.lfs == "missing":
         return True
+    # The pre-flight shas, never a bare --all: that means every local ref as it is
+    # NOW, so a ref rewritten or reset since pre-flight would upload the wrong
+    # objects and leave those of the sha actually pushed behind.
+    shas = [r.local for r in repo.refs if r.action in ("pushed", "forced") and r.local]
+    if wip_sha:
+        shas.append(wip_sha)
+    if not shas:
+        # --all with no refs given falls back to every local ref.
+        return True
     url = run.cfg.push_url(repo.repo)
     env = ssh_env(run.cfg, repo, run.unattended)
     proc = external.run_git(
-        [*stall_options(run.cfg, lfs=True), "lfs", "push", "--all", url], cwd=repo.path, env=env
+        [*stall_options(run.cfg, lfs=True), "lfs", "push", "--all", url, *shas],
+        cwd=repo.path,
+        env=env,
     )
-    if proc.returncode == 0 and wip_sha:
-        proc = external.run_git(
-            [*stall_options(run.cfg, lfs=True), "lfs", "push", url, wip_sha], cwd=repo.path, env=env
-        )
     if proc.returncode != 0:
         repo.error = f"git lfs push failed, so no refs were pushed:\n{external.tail(proc, 'git')}"
         return False

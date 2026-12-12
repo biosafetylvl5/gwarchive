@@ -586,6 +586,71 @@ def test_a_failed_lfs_push_sends_no_refs(
     assert entry["remotes"]
 
 
+def test_lfs_push_names_the_preflight_sha_not_the_branch_tip(
+    archive: Path, alpha: Path, server: Server, remote: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--all` alone means every local ref NOW: a branch moved since pre-flight
+    would upload its objects and leave those of the sha actually pushed behind."""
+    from gwarchive import gitrepo
+
+    tool = alpha / "src" / "tool"
+    assert push_json(archive, remote)[0] == 0
+    (tool / ".git" / "lfs" / "objects").mkdir(parents=True)
+    commit(tool, "big")
+    # Only git-lfs is faked; see the note in test_a_failed_lfs_push_sends_no_refs.
+    real_which = gitrepo.shutil.which
+    monkeypatch.setattr(
+        gitrepo.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name == "git-lfs" else real_which(name),
+    )
+    real = external.run_git
+    calls: list[list[str]] = []
+
+    def moved_then_lfs(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if "lfs" in args and "push" in args:
+            calls.append(args)
+            commit(tool, "moved")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return real(args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(external, "run_git", moved_then_lfs)
+    code, (entry,), err = push_json(archive, remote)
+    assert code == 0, err
+    (ref,) = [r for r in refs_of(repos_of(entry)[0]) if r["ref"] == "refs/heads/main"]
+    assert repos_of(entry)[0]["lfs"] == "pushed"
+    (args,) = calls
+    assert ref["local"] in args, "the lfs push did not name the pre-flight sha"
+    assert git(tool, "rev-parse", "main") != ref["local"]
+
+
+def test_lfs_push_with_nothing_to_send_makes_no_lfs_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--all with no refs would fall back to every local ref, so it is not run."""
+    from gwarchive import gitrepo
+
+    path = make_repo(tmp_path / "tool")
+    cfg = GitConfig(
+        url="https://example.invalid",
+        git="ssh://g/{owner}/{repo}.git",
+        owner="o",
+        token_cmd="true",
+        timeout=5,
+    )
+    run = gitrepo.GitRun(cfg, None, "host", False, True)
+    repo = gitrepo.Repo(path, "tool", path / ".git", False, repo="tool", lfs_used=True)
+    calls: list[list[str]] = []
+
+    def record(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(external, "run_git", record)
+    assert gitrepo._lfs_push(run, repo, None) is True
+    assert calls == []
+
+
 def test_a_run_wide_failure_keeps_the_previous_git_record(
     archive: Path, alpha: Path, server: Server, remote: Path
 ) -> None:
