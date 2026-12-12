@@ -302,3 +302,26 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a commit on a detached head counts as dirty, so it is not silently left behind"
+    description: |
+      `classify` compares branches and tags, and `_status` looked only at the
+      working tree. A repository detached with `git checkout --detach` and
+      committed to therefore read "main equal" with a clean tree: push said
+      up to date, the commit was sent nowhere, and offload's
+      uncommitted-changes warning stayed silent while the server copy missed
+      the work. A HEAD reachable from no branch or tag now marks the
+      repository dirty, so the `(add --wip)` hint appears and `--wip` sends
+      the commit as the wip commit's parent. An unborn HEAD marks nothing.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

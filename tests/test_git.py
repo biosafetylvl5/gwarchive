@@ -1521,6 +1521,25 @@ def test_wip_works_from_a_detached_head(archive: Path, alpha: Path, server: Serv
     assert git(server.bare("p0001--src--tool"), "show", f"{sha}:README") == "dirty"
 
 
+def test_a_commit_on_a_detached_head_is_dirty_and_wip_sends_it(
+    archive: Path, alpha: Path, server: Server, remote: Path
+) -> None:
+    """A clean tree is not enough: the commit is on no branch or tag."""
+    tool = alpha / "src" / "tool"
+    git(tool, "checkout", "-q", "--detach")
+    detached = commit(tool, "detached")
+    code, (entry,), _ = push_json(archive, remote, "--dry-run")
+    assert code == 0
+    (repo,) = repos_of(entry)
+    assert repo["dirty"] is True
+    code, (entry,), _ = push_json(archive, remote, "--wip")
+    assert code == 0
+    wip = str(by_path(entry)["src/tool"]["wip"])
+    bare = server.bare("p0001--src--tool")
+    sha = server.refs("p0001--src--tool")[f"refs/heads/{wip}"]
+    assert git(bare, "rev-parse", f"{sha}^") == detached
+
+
 def test_wip_leaves_another_hosts_wip_branch_alone(
     archive: Path, alpha: Path, server: Server, remote: Path, tmp_path: Path
 ) -> None:

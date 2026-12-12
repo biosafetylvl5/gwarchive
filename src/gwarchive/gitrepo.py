@@ -655,6 +655,21 @@ def _status(repo: Repo) -> None:
                 repo.changed_bytes += target.stat().st_size
         except OSError:
             continue
+    # A detached HEAD's commit is on no branch or tag, so every ref compares
+    # equal while the work sits only in this .git -- and nothing would push it.
+    # An unborn HEAD makes the command fail; that repository is not dirty.
+    contains = _git(
+        repo,
+        "for-each-ref",
+        "--count=1",
+        "--format=%(refname)",
+        "--contains",
+        "HEAD",
+        "refs/heads",
+        "refs/tags",
+    )
+    if contains.returncode == 0 and not contains.stdout.strip():
+        repo.dirty = True
 
 
 def _lfs_used(repo: Repo) -> bool:
