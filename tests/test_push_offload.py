@@ -4,6 +4,7 @@ Fixtures live in conftest.py.
 """
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -1554,6 +1555,44 @@ def test_offload_keeps_back_a_file_changed_after_the_snapshot(
     assert res.exit_code == 0
     assert "changed or appeared" in res.stderr
     assert (folder / "late.txt").read_text() == "arrived after the snapshot\n"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root unlinks from a read-only directory")
+def test_offload_reports_a_file_the_filesystem_refused_to_delete(
+    archive: Path,
+    rclone: Callable[..., list[list[str]]],
+) -> None:
+    """A refused unlink used to raise out of the delete loop, long after the
+    tombstone said offloaded: no message, no JSON, the batch abandoned. It is
+    now a leftover -- the same thing a file edited mid-run becomes -- and the
+    next folder still goes through.
+    """
+    rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    run("create", "P", "Beta", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    locked = folder / "sub"
+    locked.mkdir()
+    stuck = locked / "stuck.txt"
+    stuck.write_text("stay put\n")
+    locked.chmod(0o555)
+    other = archive / "Project" / "P0002 Beta"
+    (other / "doc.txt").write_text("beta\n")
+
+    try:
+        res = run("offload", "P", "--remote", "nas:archive", "--yes", "--json", "--path", archive)
+    finally:
+        locked.chmod(0o755)
+
+    assert res.exit_code == 0
+    assert res.exception is None or isinstance(res.exception, SystemExit)
+    assert len(json.loads(res.stdout)) == 2
+    assert "stuck.txt" in res.stderr
+    assert stuck.exists()
+    assert tombstone.is_offloaded(folder)
+    # The folder after the failure was still offloaded and emptied.
+    assert not (other / "doc.txt").exists()
+    assert tombstone.is_offloaded(other)
 
 
 # ---------------------------------------------------------------------------

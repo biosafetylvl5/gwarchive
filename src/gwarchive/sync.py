@@ -419,9 +419,17 @@ def delete_archived_contents(folder: Path, manifest: dict[str, tuple[int, int]])
                 st = path.lstat()
             except OSError:
                 continue
-            if manifest.get(rel) == (st.st_size, st.st_mtime_ns):
+            if manifest.get(rel) != (st.st_size, st.st_mtime_ns):
+                kept.append(rel)
+                continue
+            try:
                 path.unlink()
-            else:
+            except FileNotFoundError:
+                pass  # gone already: another process removed it mid-delete
+            except OSError:
+                # Read-only parent, a busy mount, a filesystem that refuses deletes:
+                # the tombstone already says offloaded, so report it as what
+                # stayed local rather than undoing the rest of the batch.
                 kept.append(rel)
         for name in dirs:
             path = root_path / name

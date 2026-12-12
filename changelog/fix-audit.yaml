@@ -354,3 +354,30 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "offload keeps deleting the batch when the filesystem refuses to remove a file"
+    description: |
+      The delete step ran after the tombstone already said offloaded, and
+      called `Path.unlink` with no OSError handling. A read-only directory,
+      a busy mount, or a file removed by another process in the meantime
+      escaped as a raw exception: `--json` printed nothing, the operator got
+      no message, and every folder later in the batch went unprocessed even
+      though it had already been copied to the remote.
+
+      Each unlink is now wrapped: a file that is already gone counts as
+      deleted, and any other refusal adds the path to the existing leftovers
+      list, so it is reported by the warning that already covers a file
+      edited after the snapshot, and the batch carries on. The rmdir of an
+      emptied directory already tolerated a refusal.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/sync.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
