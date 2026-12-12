@@ -278,7 +278,7 @@ def offload_summary(
     base_path: Path,
     codec: str = "",
     *,
-    scratch: int | None = None,
+    scratch: int,
     git_lines: Sequence[str] = (),
 ) -> Text:
     """What is about to be deleted locally, and how much disk that returns.
@@ -309,8 +309,6 @@ def offload_summary(
         summary.append(f"\n{'packs':<{LABEL_WIDTH}}", style=STYLES["label"])
         summary.append(f"one {codec} object per folder")
         summary.append(f"\n{'needs':<{LABEL_WIDTH}}", style=STYLES["label"])
-        if scratch is None:
-            scratch = max((size for _, _, size, _ in measured), default=0)
         summary.append(f"{decimal(scratch)} of scratch in $TMPDIR")
     summary.append(f"\n{'to':<{LABEL_WIDTH}}", style=STYLES["label"])
     summary.append(", ".join(remotes))

@@ -553,7 +553,7 @@ def _ls_remote(run: GitRun, repo: Repo) -> dict[str, str] | None:
         env=ssh_env(run.cfg, repo, run.unattended),
     )
     if proc.returncode != 0:
-        repo.error = f"ls-remote failed:\n{external.git_tail(proc)}"
+        repo.error = f"ls-remote failed:\n{external.tail(proc, 'git')}"
         if "Authentication failed" in proc.stderr or "could not read Username" in proc.stderr:
             repo.fixes.append(
                 "export GWARCHIVE_GITEA_GIT='ssh://git@HOST:PORT/{owner}/{repo}.git'   # push over ssh"
@@ -837,7 +837,7 @@ def _push(run: GitRun, repo: Repo, wip_sha: str | None) -> None:
     if wip_ref and results.get(wip_ref, ("?", ""))[0] in ("!", "?"):
         problems.append(f"{wip_ref}: {results.get(wip_ref, ('', 'no result'))[1] or 'no result'}")
     if problems:
-        repo.error = "push failed:\n" + ("\n".join(problems) if results else external.git_tail(proc))
+        repo.error = "push failed:\n" + ("\n".join(problems) if results else external.tail(proc, "git"))
 
 
 def _read_back(run: GitRun, repo: Repo, wip_sha: str | None) -> None:
@@ -871,7 +871,7 @@ def _lfs_push(run: GitRun, repo: Repo, wip_sha: str | None) -> bool:
             [*stall_options(run.cfg, lfs=True), "lfs", "push", url, wip_sha], cwd=repo.path, env=env
         )
     if proc.returncode != 0:
-        repo.error = f"git lfs push failed, so no refs were pushed:\n{external.git_tail(proc)}"
+        repo.error = f"git lfs push failed, so no refs were pushed:\n{external.tail(proc, 'git')}"
         return False
     repo.lfs = "pushed"
     return True
@@ -912,7 +912,7 @@ def apply(run: GitRun, fg: FolderGit, prev_record: dict[str, object] | None) -> 
         if not repo.stored:
             store = _git(repo, "config", "gwarchive.git.repo", f"{run.cfg.owner}/{repo.repo}")
             if store.returncode != 0:
-                repo.error = f"could not store the name:\n{external.git_tail(store)}"
+                repo.error = f"could not store the name:\n{external.tail(store, 'git')}"
                 continue
             repo.stored = True
         wip_sha = None

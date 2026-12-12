@@ -136,12 +136,12 @@ def run_rclone(
         ) from exc
 
 
-def rclone_tail(proc: subprocess.CompletedProcess[str], limit: int = 4) -> str:
-    """The last few things rclone actually said, or failing that its exit code."""
+def tail(proc: subprocess.CompletedProcess[str], tool: str, limit: int = 4) -> str:
+    """The last few things the tool actually said, or failing that its exit code."""
     raw = (proc.stderr or proc.stdout or "").strip()
     lines = [line.rstrip() for line in raw.splitlines() if line.strip()]
     if not lines:
-        return f"rclone exited with code {proc.returncode}"
+        return f"{tool} exited with code {proc.returncode}"
     return "\n".join(lines[-limit:])
 
 
@@ -161,7 +161,7 @@ def rclone_or_die(
     with spinner(status):
         proc = run_rclone(args, capture_output=capture_output)
     if proc.returncode != 0:
-        raise die(f"Could not {description}:\n{rclone_tail(proc)}", fix=fix)
+        raise die(f"Could not {description}:\n{tail(proc, 'rclone')}", fix=fix)
     return proc
 
 
@@ -290,15 +290,6 @@ def run_git(
         return _run_bounded(cmd, cwd=cwd, env=full_env, timeout=timeout, input_text=input_text)
     except FileNotFoundError:
         return subprocess.CompletedProcess(cmd, 127, "", "git is not on your PATH")
-
-
-def git_tail(proc: subprocess.CompletedProcess[str], limit: int = 4) -> str:
-    """The last few things git said, or failing that its exit code."""
-    raw = (proc.stderr or proc.stdout or "").strip()
-    lines = [line.rstrip() for line in raw.splitlines() if line.strip()]
-    if not lines:
-        return f"git exited with code {proc.returncode}"
-    return "\n".join(lines[-limit:])
 
 
 def read_gitea_token(command: str, timeout: float) -> str | None:

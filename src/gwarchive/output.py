@@ -280,9 +280,11 @@ def labelled_message(verb: str, rows: Sequence[tuple[str, str]]) -> Text:
     return message
 
 
-def remote_message(verb: str, source: str, targets: Sequence[str]) -> Text:
+def remote_message(
+    verb: str, source: str, targets: Sequence[str], extra: Sequence[tuple[str, str]] = ()
+) -> Text:
     """transfer_message's shape for a local/remote pair; remotes are strings."""
-    return labelled_message(verb, [("from", source), *(("to", target) for target in targets)])
+    return labelled_message(verb, [("from", source), *(("to", target) for target in targets), *extra])
 
 
 def set_verbosity(quiet: bool, verbose: bool) -> None:

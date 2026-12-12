@@ -25,7 +25,6 @@ from gwarchive.output import (
     STYLES,
     console,
     detail,
-    die,
     note,
     ok,
     panel,
@@ -105,8 +104,8 @@ def mksub(
         raise typer.Exit(1)
 
     parent_prefix = folder_prefix(parent_folder.name)
-    if not parent_prefix:
-        raise die(f"Parent folder has no GWArchive prefix: {parent_folder.name}")
+    # find_folders_by_prefix only returns folders whose prefix matches.
+    assert parent_prefix
 
     next_sub_num = allocate_subnumber(parent_folder, parent_prefix)
     new_subfolder_path = parent_folder / f"{parent_prefix}.{next_sub_num:02d} {name}"

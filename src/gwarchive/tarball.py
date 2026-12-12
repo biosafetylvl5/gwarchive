@@ -35,7 +35,7 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
 from gwarchive import external
-from gwarchive.external import rclone_tail
+from gwarchive.external import tail
 from gwarchive.naming import TOMBSTONE_NAME, _reserved_member
 from gwarchive.output import die, program, warn
 from gwarchive.tombstone import _mstr, get_recorded_remotes
@@ -446,14 +446,14 @@ def _version_remotes(entry: dict[str, object], recorded_dirs: Sequence[str]) -> 
     return list(recorded_dirs)
 
 
-def _already_deleted(tail: str) -> bool:
+def _already_deleted(said: str) -> bool:
     """True when a failed ``deletefile`` means the object was already gone.
 
     Covers rclone's "object not found" and "directory not found" wording
     across backends -- a surplus version pruning never pushed to is not a
     failure to clean up, it is already clean.
     """
-    return "not found" in tail.lower()
+    return "not found" in said.lower()
 
 
 def _remote_parent(recorded_dir: str) -> str:
@@ -517,11 +517,11 @@ def prune_versions(arch: dict[str, object], recorded_dirs: Sequence[str], keep: 
             if proc.returncode == 0:
                 deleted.append(target_dir)
                 continue
-            tail = rclone_tail(proc)
-            if _already_deleted(tail):
+            said = tail(proc, "rclone")
+            if _already_deleted(said):
                 deleted.append(target_dir)
                 continue
-            warn(f"Could not remove {target}:\n{tail}")
+            warn(f"Could not remove {target}:\n{said}")
         remaining = [d for d in entry_remotes if d not in deleted]
         if remaining:
             entry["remotes"] = remaining

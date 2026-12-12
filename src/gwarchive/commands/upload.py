@@ -16,7 +16,6 @@ import tempfile
 from pathlib import Path
 
 import typer
-from rich.text import Text
 
 from gwarchive import __version__, clock, tarball
 from gwarchive.external import (
@@ -48,12 +47,12 @@ from gwarchive.output import (
     confirm_destructive,
     die,
     emit_json,
-    labelled_message,
     note,
     ok,
     plural,
     program,
     refuse_unanswerable_prompt,
+    remote_message,
     symbol,
     warn,
 )
@@ -105,11 +104,6 @@ def _unsupported_member_report(folder: Path, base_path: Path, bad: list[Path]) -
     sample = ", ".join(str(p.relative_to(folder)) for p in bad[:10])
     more = f" (+{len(bad) - 10} more)" if len(bad) > 10 else ""
     return f"{shown}: {sample}{more}"
-
-
-def _receipt(verb: str, source: str, dests: list[str], git: list[tuple[str, str]]) -> Text:
-    """remote_message, plus the git server as one more destination row."""
-    return labelled_message(verb, [("from", source), *(("to", d) for d in dests), *git])
 
 
 @app.command()
@@ -298,7 +292,7 @@ def push(
         git = git_row(run, folder, dry_run=dry_run)
         if dry_run:
             if not as_json:
-                note(_receipt("Would push", display(folder, base_path), dests, git))
+                note(remote_message("Would push", display(folder, base_path), dests, git))
                 if codec:
                     caption(f"Would compress {file_count} file(s) into one {codec} object")
                 if pruned:
@@ -306,7 +300,7 @@ def push(
         else:
             write_tombstone(folder, meta)
             if not as_json:
-                ok(_receipt("Pushed", display(folder, base_path), dests, git))
+                ok(remote_message("Pushed", display(folder, base_path), dests, git))
                 if codec and was_loose and prev_remotes:
                     caption(
                         f"The pre-archive per-file copy is still on the remote under "
@@ -589,7 +583,7 @@ def offload(
             if dry_run:
                 if not as_json:
                     note(
-                        _receipt(
+                        remote_message(
                             "Would offload (and delete local files)", display(folder, base_path), dests, git
                         )
                     )
@@ -603,7 +597,7 @@ def offload(
                 # the next push would die on its "leftovers".
                 write_tombstone(folder, meta)
                 if not as_json:
-                    ok(_receipt("Pushed", display(folder, base_path), dests, git))
+                    ok(remote_message("Pushed", display(folder, base_path), dests, git))
                 warn(f"{display(folder, base_path)}: the git step failed, so its local files were kept")
             else:
                 # Mark offloaded *before* deleting: if deletion is interrupted,
@@ -623,7 +617,8 @@ def offload(
                     )
 
                 if not as_json:
-                    ok(_receipt("Offloaded (local files deleted)", display(folder, base_path), dests, git))
+                    shown = display(folder, base_path)
+                    ok(remote_message("Offloaded (local files deleted)", shown, dests, git))
                     if pruned:
                         caption(f"Removed {plural(pruned, 'older copy', 'older copies')}")
         git_repo_lines(run, folder, retry=retry, dry_run=dry_run, as_json=as_json)
