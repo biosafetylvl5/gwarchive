@@ -426,7 +426,7 @@ def _ancestor_prefixes(repo: Repo, folder: Path) -> set[str]:
 
 
 def _unset_fix(repo: Repo) -> str:
-    return f'git -C "{repo.path}" config --unset gwarchive.git.repo'
+    return f"git -C {shlex.quote(str(repo.path))} config --unset gwarchive.git.repo"
 
 
 def _stored_name(repo: Repo, folder: Path, owner: str) -> None:
@@ -499,7 +499,7 @@ def check_server(repo: Repo, fg: FolderGit, forge_: Forge) -> bool:
         new = "/".join(reply.location.rstrip("/").split("/")[-2:]) or "(unknown)"
         if repo.stored:
             repo.error = f"{forge_.cfg.owner}/{repo.repo} was renamed on the server to {new}"
-            repo.fixes.append(f'git -C "{repo.path}" config gwarchive.git.repo {new}')
+            repo.fixes.append(f"git -C {shlex.quote(str(repo.path))} config gwarchive.git.repo {new}")
         else:
             repo.error = f"{forge_.cfg.owner}/{repo.repo} redirects to {new} on the server"
         return False

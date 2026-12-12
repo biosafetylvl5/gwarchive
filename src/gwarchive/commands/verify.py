@@ -13,6 +13,7 @@ render_ and write_verify_report each derive their own counts, so they cannot
 disagree."""
 
 import os
+import shlex
 import shutil
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -392,7 +393,7 @@ def collect_git_issues(base_path: Path) -> Iterator[Issue]:
                     "Git server",
                     f"{shown}'s repository has the stored name {stored}, from another folder's prefix "
                     "(copied by cp?)",
-                    fix_hint=f'git -C "{folder}" config --unset gwarchive.git.repo',
+                    fix_hint=f"git -C {shlex.quote(str(folder))} config --unset gwarchive.git.repo",
                 )
         _, data = read_tombstone_state(folder)
         record = (data or {}).get("git")

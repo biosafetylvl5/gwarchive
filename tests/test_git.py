@@ -10,6 +10,7 @@ import http.server
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import threading
@@ -914,7 +915,7 @@ def test_skip_config_and_already_there(archive: Path, alpha: Path, server: Serve
     assert str(by_path["there"]["skipped"]).startswith("already there")
     assert by_path["src/tool"]["skipped"] is None
     res = run("--verbose", "push", "P1", "--remote", remote, "--dry-run", "--path", archive)
-    assert f'undo: git -C "{skipped}" config --unset gwarchive.git.skip' in res.stdout
+    assert f"undo: git -C {shlex.quote(str(skipped))} config --unset gwarchive.git.skip" in res.stdout
 
 
 def test_a_submodule_is_skipped_until_it_opts_in(

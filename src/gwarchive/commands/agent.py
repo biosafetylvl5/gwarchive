@@ -292,8 +292,10 @@ def agent(
         approval = "absent"
 
     # Quoted here because both hints below are commands the user pastes, and
-    # the selector is whatever they typed.
-    who = shlex.quote(selector) if selector else ""
+    # the selector is whatever they typed. The leading space rides along so the
+    # hint needs no `.replace` over the quoted value, which would eat a double
+    # space inside it.
+    who = f" {shlex.quote(selector)}" if selector else ""
 
     if approve:
         # Deliberately AFTER the refusals above: approving used to run first,
@@ -310,7 +312,7 @@ def agent(
             raise die(
                 "--approve cannot be combined with --dry-run or --json",
                 code=2,
-                fix=f"{program()} agent {who} --show   # then --approve".replace("  ", " "),
+                fix=f"{program()} agent{who} --show   # then --approve",
             )
         # `output.QUIET`, not a from-import: the root callback writes that
         # module global at runtime, so a name bound at import time is the
@@ -345,7 +347,7 @@ def agent(
         raise die(
             reason,
             code=2,
-            fix=f"{program()} agent {who} --show   # then --approve".replace("  ", " "),
+            fix=f"{program()} agent{who} --show   # then --approve",
         )
 
     user_state, user_data = agentconf.read_user_config()
