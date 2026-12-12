@@ -333,6 +333,11 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
             if not _vet_member(info, folder):
                 refused += 1
                 continue
+            target = folder / info.name
+            # Unlinked, not truncated in place: resolve() cannot see a hard link, and tarfile's 'wb'
+            # would rewrite the shared inode, changing a file outside the folder.
+            if info.isfile() and os.path.lexists(target) and not target.is_dir():
+                target.unlink()
             if hasattr(tarfile, "data_filter"):
                 archive.extract(info, path=str(folder), filter="data")
             else:  # pragma: no cover -- Python 3.11.0 to 3.11.3

@@ -161,3 +161,30 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "extraction no longer rewrites a file outside the folder through a hard link"
+    description: |
+      `extract_archive` handed each member to `tarfile`, which opens an
+      existing target with `'wb'` -- truncating it in place. In a tree made
+      with `cp -al`, or any folder holding a hard link planted from outside,
+      pulling an archive that carried the same name rewrote the SHARED inode:
+      the bytes of a file outside the folder changed, silently and from a
+      command documented as writing only into that folder.
+
+      `_vet_member`'s `resolve()` check cannot catch this, because a hard link
+      is not a path that leads elsewhere; it is the same file. A regular-file
+      member whose target already exists is now unlinked before it is
+      extracted, so the archive's bytes land on a new inode. A directory of
+      that name is left alone, since extracting into it is what is wanted.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

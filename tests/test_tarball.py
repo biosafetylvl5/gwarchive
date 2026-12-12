@@ -108,6 +108,27 @@ def test_create_archive_rewrites_hard_links_as_regular_files(tmp_path: Path) -> 
     assert (dest / "second.txt").read_text() == "shared content\n"
 
 
+def test_extraction_unlinks_a_hard_linked_target_before_writing(tmp_path: Path) -> None:
+    """A `cp -al` tree hard-links the same file, so writing through the name
+    would rewrite a file outside the folder -- which resolve() cannot see.
+    """
+    outside = tmp_path / "snapshot.txt"
+    outside.write_text("original\n")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "notes.txt").write_text("from the archive\n")
+    obj = tmp_path / "out.tar.gz"
+    members, _raw = tarball.create_archive(src, obj, "tar.gz")
+
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "notes.txt").hardlink_to(outside)
+
+    assert tarball.extract_archive(obj, dest, "tar.gz") == members
+    assert outside.read_text() == "original\n"
+    assert (dest / "notes.txt").read_text() == "from the archive\n"
+
+
 def test_unsupported_members_flags_symlinks_and_skips_reserved(tmp_path: Path) -> None:
     """Finding H2: a symlink has no regular-file content for tar to carry, so
     it must be flagged before packing -- but a symlink inside the reserved
