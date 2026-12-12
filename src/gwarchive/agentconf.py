@@ -973,7 +973,7 @@ def list_approvals(store: Path | None = None) -> list[Approval]:
     ]
 
 
-def forget(folder: Path, store: Path | None = None) -> bool:
+def forget(folder: Path, store: Path | None = None, dry_run: bool = False) -> bool:
     """Drop one folder's approval. True if there was one.
 
     The explicit half of pruning, and deliberately unconditional: it does not
@@ -991,12 +991,13 @@ def forget(folder: Path, store: Path | None = None) -> bool:
 
     When there is nothing to forget the store is not written, and so not
     created either: asking about a folder must not leave a file behind.
+    `dry_run` answers the same question and writes nothing.
     """
     path = store if store is not None else approvals_path()
     records = read_approvals(path)
     keys = {str(folder.resolve()), str(folder)} & records.keys()
-    if not keys:
-        return False
+    if not keys or dry_run:
+        return bool(keys)
     for key in keys:
         del records[key]
     _write_approvals(path, records)

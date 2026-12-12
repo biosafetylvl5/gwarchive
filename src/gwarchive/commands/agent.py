@@ -864,24 +864,14 @@ def _approvals_forget(selector: str, *, dry_run: bool, as_json: bool) -> None:
     purpose" -- and nothing else offers one.
     """
     folder = Path(selector).expanduser()
-    if dry_run:
-        # The same two keys `agentconf.forget` matches: what `approve` wrote
-        # (the resolved path) and the path exactly as given, for a record whose
-        # path no longer resolves to itself.
-        stored = agentconf.read_approvals().keys()
-        found = bool({str(folder.resolve()), str(folder)} & stored)
-        if not as_json:
-            if found:
-                note(f"Would forget the approval for {folder}")
-            else:
-                note(f"No approval recorded for {folder}")
-    else:
-        found = agentconf.forget(folder)
-        if not as_json:
-            if found:
-                ok(f"Forgot the approval for {folder}")
-            else:
-                note(f"No approval recorded for {folder}")
+    found = agentconf.forget(folder, dry_run=dry_run)
+    if not as_json:
+        if not found:
+            note(f"No approval recorded for {folder}")
+        elif dry_run:
+            note(f"Would forget the approval for {folder}")
+        else:
+            ok(f"Forgot the approval for {folder}")
     if as_json:
         emit_json({"folder": str(folder), "forgotten": found and not dry_run, "dry_run": dry_run})
 
