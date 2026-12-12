@@ -268,9 +268,19 @@ def untrusted_overrides(repo: Repo) -> list[str]:
 def _git(
     repo: Repo, *args: str, env: dict[str, str] | None = None, input_text: str | None = None
 ) -> subprocess.CompletedProcess[str]:
-    """A local command in the repository: no timeout, since it cannot stall on a network."""
+    """A local command in the repository: no timeout, since it cannot stall on a network.
+
+    Lazy fetching is off: in a partial clone (``--filter=blob:none``) git
+    otherwise fetches a missing object from the promisor remote behind our
+    back, so ``cat-file --batch-check`` on a server sha wrote into .git during
+    pre-flight and answered "present" where the truth is "unknown". git 2.45
+    honours the variable, older ones ignore it.
+    """
     return external.run_git(
-        untrusted_overrides(repo) + list(args), cwd=repo.path, env=env, input_text=input_text
+        untrusted_overrides(repo) + list(args),
+        cwd=repo.path,
+        env={"GIT_NO_LAZY_FETCH": "1", **(env or {})},
+        input_text=input_text,
     )
 
 

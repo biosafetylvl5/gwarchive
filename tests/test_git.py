@@ -10,6 +10,7 @@ import http.server
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 from collections.abc import Callable, Iterator
@@ -402,6 +403,39 @@ def test_an_unknown_server_commit_is_refused_with_the_fetch_hint_first(
     assert "--force-git" in tries[1] and "never fetched" in tries[1]
     assert "gwarchive.git.skip true" in tries[2]
     assert server.refs("p0001--src--tool")["refs/heads/main"] == theirs
+
+
+def _git_version_has_no_lazy_fetch() -> None:
+    """GIT_NO_LAZY_FETCH exists from git 2.45; older git ignores the variable."""
+    out = subprocess.run(["git", "--version"], capture_output=True, text=True, check=True).stdout
+    parts = re.findall(r"\d+", out)
+    if len(parts) < 2:
+        pytest.skip(f"cannot read a git version from {out.strip()!r}")
+    if (int(parts[0]), int(parts[1])) < (2, 45):
+        pytest.skip(f"GIT_NO_LAZY_FETCH needs git 2.45 or newer; this is {out.strip()}")
+
+
+def test_a_partial_clone_never_lazy_fetches_to_classify(
+    archive: Path, alpha: Path, server: Server, remote: Path, tmp_path: Path
+) -> None:
+    """--filter=blob:none would fetch the server sha into .git and call it present."""
+    _git_version_has_no_lazy_fetch()
+    tool = alpha / "src" / "tool"
+    assert push_json(archive, remote)[0] == 0
+    bare = server.bare("p0001--src--tool")
+    git(bare, "config", "uploadpack.allowFilter", "true")
+    stored = git(tool, "config", "gwarchive.git.repo")
+    shutil.rmtree(tool)
+    git(tmp_path, "clone", "-q", "--filter=blob:none", f"file://{bare}", str(tool))
+    git(tool, "config", "gwarchive.git.repo", stored)
+    _diverge(server, tool, tmp_path)
+    commit(tool, "mine")
+    objects = tool / ".git" / "objects"
+    before = sorted(p.name for p in objects.rglob("*"))
+    res = run("push", "P1", "--remote", remote, "--dry-run", "--path", archive)
+    assert res.exit_code == 1
+    assert "unknown main" in res.stderr
+    assert sorted(p.name for p in objects.rglob("*")) == before
 
 
 def test_force_git_overwrites_after_the_prompt_and_never_touches_local_files(

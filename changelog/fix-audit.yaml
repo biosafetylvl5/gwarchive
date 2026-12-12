@@ -244,3 +244,31 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "classification in a partial clone no longer lazy fetches, so a server commit missing locally reads as unknown"
+    description: |
+      In a `--filter=blob:none` clone, `git cat-file --batch-check` fetched a
+      server sha that was missing locally from the promisor remote, writing a
+      new pack into `.git` during pre-flight and `--dry-run`. The object then
+      answered "present", so a commit this repository never fetched was
+      classified `diverged` instead of `unknown` -- the state that refuses the
+      ref precisely because fetching would write into a repository about to be
+      offloaded.
+
+      Every local git command now runs with `GIT_NO_LAZY_FETCH=1`, which makes
+      `_git`'s "cannot stall on a network" true again. It is scoped to the
+      local commands, not to pushes: pushing from a partial clone legitimately
+      fetches the objects it has to send. git 2.45 honours the variable, older
+      releases ignore it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
