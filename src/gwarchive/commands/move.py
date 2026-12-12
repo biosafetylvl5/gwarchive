@@ -7,6 +7,7 @@ a copy is a new thing. The other three carry the prefix along."""
 import os
 import shutil
 from datetime import datetime
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -58,6 +59,45 @@ def _ignore_reserved(directory: str, names: list[str]) -> list[str]:
     return [name for name in names if _reserved_member(name)]
 
 
+def _relocate(
+    source: Path,
+    target: Path,
+    base_path: Path,
+    *,
+    force: bool,
+    dry_run: bool,
+    fix: str,
+    would: str,
+    done: str,
+    op: str = "move",
+) -> None:
+    """Move one entry to target, which is the whole body of mv, rename and oldify.
+
+    ``fix`` and the verbs come from the call site because the escape route and
+    the wording differ per command; ``op`` only labels a filesystem failure.
+    """
+    same = is_same_entry(source, target)
+
+    if dry_run:
+        if not same:
+            warn_if_taken(target, base_path, force)
+        note(transfer_message(would, source, target, base_path))
+        return
+
+    if same:
+        # A case-only or Unicode-normalisation-only rename: target is already
+        # "taken", by the source itself. os.rename is what actually performs
+        # that rename on a volume that folds them; check_no_overwrite's
+        # --force path would otherwise rmtree the very directory being renamed.
+        run_fs(f"{op} {source.name}", os.rename, source, target)
+    else:
+        check_no_overwrite(target, base_path, force, source, fix=fix)
+        ensure_directory(target.parent)
+        run_fs(f"{op} {source.name}", shutil.move, str(source), str(target))
+
+    ok(transfer_message(done, source, target, base_path))
+
+
 @app.command()
 def mv(
     source: SourceArg,
@@ -90,27 +130,16 @@ def mv(
     check_not_nested(source_path, target)
     check_prefix_available(target, base_path, source_path)
 
-    if dry_run:
-        if not is_same_entry(source_path, target):
-            warn_if_taken(target, base_path, force)
-        note(transfer_message("Would move", source_path, target, base_path))
-        return
-
-    if is_same_entry(source_path, target):
-        # A case-only or Unicode-normalisation-only rename: target is already
-        # "taken", by the source itself. os.rename is what actually performs
-        # that rename on a volume that folds them; check_no_overwrite's
-        # --force path would otherwise rmtree the very directory being renamed.
-        run_fs(f"rename {source_path.name}", os.rename, source_path, target)
-        ok(transfer_message("Moved", source_path, target, base_path))
-        return
-
-    check_no_overwrite(
-        target, base_path, force, source_path, fix=f"{program()} mv {source} {destination} --force"
+    _relocate(
+        source_path,
+        target,
+        base_path,
+        force=force,
+        dry_run=dry_run,
+        fix=f"{program()} mv {source} {destination} --force",
+        would="Would move",
+        done="Moved",
     )
-    ensure_directory(target.parent)
-    run_fs(f"move {source_path.name}", shutil.move, str(source_path), str(target))
-    ok(transfer_message("Moved", source_path, target, base_path))
 
 
 @app.command()
@@ -133,24 +162,17 @@ def rename(
         note(f"Already named {display(folder, base_path)}")
         return
 
-    if dry_run:
-        if not is_same_entry(folder, target):
-            warn_if_taken(target, base_path, force=False)
-        note(transfer_message("Would rename", folder, target, base_path))
-        return
-
-    if is_same_entry(folder, target):
-        # A case-only or Unicode-normalisation-only rename: see mv's identical
-        # shortcut for why this cannot go through check_no_overwrite.
-        run_fs(f"rename {folder.name}", os.rename, folder, target)
-        ok(transfer_message("Renamed", folder, target, base_path))
-        return
-
-    check_no_overwrite(
-        target, base_path, force=False, source_path=folder, fix=f'{program()} rename {prefix} "{name} 2"'
+    _relocate(
+        folder,
+        target,
+        base_path,
+        force=False,
+        dry_run=dry_run,
+        fix=f'{program()} rename {prefix} "{name} 2"',
+        would="Would rename",
+        done="Renamed",
+        op="rename",
     )
-    run_fs(f"rename {folder.name}", folder.rename, target)
-    ok(transfer_message("Renamed", folder, target, base_path))
 
 
 @app.command()
@@ -243,18 +265,13 @@ def oldify(
     check_not_nested(source_path, target)
     check_prefix_available(target, base_path, source_path)
 
-    if dry_run:
-        warn_if_taken(target, base_path, force=False)
-        note(transfer_message("Would move", source_path, target, base_path))
-        return
-
-    check_no_overwrite(
+    _relocate(
+        source_path,
         target,
         base_path,
         force=False,
-        source_path=source_path,
+        dry_run=dry_run,
         fix=f"{program()} oldify {source} --date {date}   # a different date",
+        would="Would move",
+        done="Retired",
     )
-    ensure_directory(target.parent)
-    run_fs(f"move {source_path.name}", shutil.move, str(source_path), str(target))
-    ok(transfer_message("Retired", source_path, target, base_path))
