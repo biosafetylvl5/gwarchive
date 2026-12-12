@@ -136,12 +136,13 @@ def find_folders(
         cat_path = base_path / cat
         if not cat_path.exists():
             continue
-        for item in sorted(cat_path.rglob("*"), key=lambda p: str(p)):
+        # iterdir unless asked: rglob walks every file under the whole category,
+        # so a plain search paid for the tree it then threw away.
+        walk = cat_path.rglob("*") if recursive else cat_path.iterdir()
+        for item in sorted(walk, key=lambda p: str(p)):
             if item.is_dir() is False and not files:
                 continue
             relative_depth = len(item.relative_to(cat_path).parts)
-            if not recursive and relative_depth > 1:
-                continue
             if depth is not None and relative_depth > depth:
                 continue
             if matches_pattern(item.name, pattern, exact):
@@ -168,7 +169,7 @@ def find_folders(
                     "prefix": folder_prefix(item.name),
                     "name": item.name,
                     "path": display(item, base_path),
-                    "modified": datetime.fromtimestamp(item.stat().st_mtime).strftime("%Y-%m-%d"),
+                    "modified": datetime.fromtimestamp(item.lstat().st_mtime).strftime("%Y-%m-%d"),
                 }
                 for cat, item in kept
             ]
@@ -190,7 +191,7 @@ def find_folders(
     for cat, item in kept:
         cell = Text(display(item, base_path))
         cell.highlight_regex(re.escape(pattern), style=f"bold {STYLES['accent']}")
-        modified = datetime.fromtimestamp(item.stat().st_mtime).strftime("%Y-%m-%d")
+        modified = datetime.fromtimestamp(item.lstat().st_mtime).strftime("%Y-%m-%d")
         table.add_row(Text(folder_prefix(item.name) or "-"), Text(cat), cell, Text(modified))
 
     console.print(table)

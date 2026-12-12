@@ -541,6 +541,34 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a plain find walks one level, and `--files` no longer dies on a dangling link"
+    description: |
+      `find` without `--recursive` or `--depth` walked the whole category
+      recursively -- every file under every folder, `node_modules` included --
+      and then discarded everything deeper than one level. On a 100k-file
+      archive that was 0.62s to answer a question `iterdir()` answers in 0.10s.
+      The walk is now chosen up front; `--depth` still recurses, so it still
+      pays for the tree it searches.
+
+      The same loop tested `is_dir()` to decide whether an entry could match,
+      and a broken symlink is not a directory, so `--files` let it through to
+      `stat()`, which follows the link and raised FileNotFoundError: a
+      traceback instead of results. The modified time now comes from `lstat()`,
+      which reports the link's own timestamp and cannot fail on a dangling one.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - changelog/fix-audit.yaml
+        - src/gwarchive/commands/browse.py
+        - tests/test_browse.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
 
 removal:
   - title: "the `doc` extra and the docs build are gone"
