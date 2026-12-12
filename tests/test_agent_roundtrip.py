@@ -11,12 +11,34 @@ which is exactly why it is worth a test: nothing else here would notice if a
 future change to the exclude list swept the file up.
 """
 
+import re
+import shutil
+import subprocess
 import tarfile
-from fnmatch import fnmatch
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 from conftest import run
+
+from gwarchive import external
+
+
+def excluded(patterns: Sequence[str], path: str) -> bool:
+    """rclone's glob rules: `*` stops at `/`, `**` crosses it, an unanchored pattern matches a tail.
+
+    `fnmatch` says yes to `.gwarchive-cache/junk` for `.gwarchive-*`; rclone
+    does not, and that difference is what put junk on a real remote.
+
+    shortcut: `?` stays a literal here; no entry in RCLONE_EXCLUDES uses it.
+    """
+    tails = [path, *(path[index + 1 :] for index, char in enumerate(path) if char == "/")]
+    for pattern in patterns:
+        body = re.escape(pattern).replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
+        reaches = [path] if pattern.startswith("/") else tails
+        if any(re.fullmatch(body, tail) for tail in reaches):
+            return True
+    return False
 
 
 @pytest.fixture
@@ -57,6 +79,11 @@ def test_the_loose_file_path_carries_the_config(
     copy and ignores `--exclude` entirely, so a version of this test that
     looked at the copied tree passed happily with the exclude list widened to
     `.*` -- it was measuring the fixture, not the contract.
+
+    The patterns are matched with rclone's own rule, not `fnmatch`: `*` stops at
+    a `/`, so `.gwarchive-*` alone excluded a file of that name but uploaded the
+    contents of `.gwarchive-cache/` -- and the old `fnmatch` assertion called
+    that a pass, because its `*` crosses `/`.
     """
     remote = tmp_path / "remote"
     assert run("push", "P1", "--remote", remote, "--no-compress", "--path", archive).exit_code == 0
@@ -65,9 +92,44 @@ def test_the_loose_file_path_carries_the_config(
     patterns = [value for flag, value in zip(call, call[1:], strict=False) if flag == "--exclude"]
     assert patterns, call
 
-    assert not any(fnmatch(".access.toml", pattern) for pattern in patterns), patterns
-    assert any(fnmatch(".gwarchive-cache", pattern) for pattern in patterns), patterns
-    assert any(fnmatch(".gwarchive-offload.json", pattern) for pattern in patterns), patterns
+    assert not excluded(patterns, ".access.toml"), patterns
+    assert not excluded(patterns, "doc.txt"), patterns
+    assert excluded(patterns, ".gwarchive-offload.json"), patterns
+    assert excluded(patterns, ".gwarchive-cache"), patterns
+    assert excluded(patterns, ".gwarchive-cache/junk"), patterns
+    assert excluded(patterns, "sub/.gwarchive-x/y"), patterns
+
+
+@pytest.mark.skipif(shutil.which("rclone") is None, reason="no rclone on PATH; CI has none")
+def test_real_rclone_drops_the_whole_namespace(tmp_path: Path) -> None:
+    """The same patterns, through the real binary, against a real directory tree.
+
+    The pure check above carries the regression; this is the cross-check that
+    our reading of rclone's glob rule is the binary's behaviour.
+    """
+    source = tmp_path / "source"
+    (source / ".gwarchive-cache").mkdir(parents=True)
+    (source / "sub" / ".gwarchive-x").mkdir(parents=True)
+    for name, body in {
+        "doc.txt": "body\n",
+        ".access.toml": 'profile = "plain"\n',
+        ".gwarchive-cache/junk": "never travels\n",
+        ".gwarchive-offload.json": "{}\n",
+        "sub/.gwarchive-x/y": "never travels\n",
+    }.items():
+        (source / name).write_text(body)
+
+    destination = tmp_path / "destination"
+    result = subprocess.run(
+        ["rclone", "copy", str(source), str(destination), *external.RCLONE_EXCLUDES],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+    copied = sorted(str(path.relative_to(destination)) for path in destination.rglob("*") if path.is_file())
+    assert copied == [".access.toml", "doc.txt"]
 
 
 def test_a_pulled_folder_arrives_ready_to_work(

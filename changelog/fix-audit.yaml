@@ -188,3 +188,30 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a loose push and pull now leave the cache folder off the remote, contents included"
+    description: |
+      `RCLONE_EXCLUDES` carried `.gwarchive-*`, and rclone's `*` stops at a
+      `/`: the pattern excluded a file of that name but still uploaded
+      everything under `.gwarchive-cache/`. A `--no-compress` push therefore
+      put local cache junk on the remote, and a `pull --no-compress` brought
+      it back -- the opposite of what the compressed path does, which prunes
+      the namespace by path component.
+
+      `.gwarchive-*/**` is added beside it, so the directory and its contents
+      are dropped. The test that was meant to pin this matched the patterns
+      with `fnmatch`, whose `*` does cross `/`; it now follows rclone's rule
+      and, where rclone is installed, runs the real binary against a temp
+      tree.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/external.py
+        - tests/test_agent_roundtrip.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

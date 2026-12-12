@@ -31,7 +31,17 @@ from gwarchive.output import die, program, spinner
 # What the per-file rclone mirror must leave behind, so it carries the same set
 # as the tar member filter. Without the second pattern a --no-compress push
 # uploaded the .gwarchive-* namespace that the compressed path never packs.
-RCLONE_EXCLUDES = ["--exclude", TOMBSTONE_NAME, "--exclude", ".gwarchive-*"]
+# rclone's `*` stops at `/`, so `.gwarchive-*` alone excluded a file of that name
+# but still uploaded the CONTENTS of a `.gwarchive-cache/` directory; the `/**`
+# pattern is what prunes the directory.
+RCLONE_EXCLUDES = [
+    "--exclude",
+    TOMBSTONE_NAME,
+    "--exclude",
+    ".gwarchive-*",
+    "--exclude",
+    ".gwarchive-*/**",
+]
 
 
 def is_remote_target(value: str) -> bool:
