@@ -12,6 +12,7 @@ Redirects are never followed. Gitea redirects a repository renamed on the
 server, and following one would push into whatever holds that name now.
 """
 
+import contextlib
 import json
 import os
 import shutil
@@ -249,7 +250,18 @@ class Forge:
             raise ForgeError(f"could not create {self.cfg.owner}/{name}: {_message(reply)}")
         topics = self.call("PUT", f"{self._repo_path(name)}/topics", {"topics": [TOPIC]})
         if topics.status not in (200, 204):
-            raise ForgeError(f"could not tag {self.cfg.owner}/{name}: {_message(topics)}")
+            # An untagged repository is refused by every later run (gitrepo's
+            # ownership check), so it is an orphan only a manual delete clears.
+            # It is ours, private, empty and seconds old: take it back.
+            removed = False
+            with contextlib.suppress(ForgeError):
+                removed = self.call("DELETE", self._repo_path(name)).status in (200, 204)
+            tail = (
+                "the new repository was removed"
+                if removed
+                else f"delete {self.cfg.owner}/{name} on the server before retrying"
+            )
+            raise ForgeError(f"could not tag {self.cfg.owner}/{name}: {_message(topics)}; {tail}")
 
     def edit(self, name: str, **fields: object) -> None:
         reply = self.call("PATCH", self._repo_path(name), fields)

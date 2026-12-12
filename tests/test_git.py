@@ -38,6 +38,8 @@ class Server:
     repos: dict[str, dict[str, object]] = field(default_factory=dict)
     calls: list[tuple[str, str, object]] = field(default_factory=list)
     down: bool = False
+    topics_status: int = 204
+    delete_status: int = 204
 
     def bare(self, name: str) -> Path:
         return self.root / OWNER / f"{name}.git"
@@ -79,8 +81,16 @@ class Server:
             if method == "GET":
                 return forge.Reply(200, repo)
             if method == "PUT" and rest == "topics":
+                if self.topics_status != 204:
+                    return forge.Reply(self.topics_status, {"message": "tagging is off"})
                 assert isinstance(body, dict)
                 repo["topics"] = body["topics"]
+                return forge.Reply(204, None)
+            if method == "DELETE":
+                if self.delete_status != 204:
+                    return forge.Reply(self.delete_status, {"message": "deleting is off"})
+                del self.repos[name]
+                shutil.rmtree(self.bare(name))
                 return forge.Reply(204, None)
             if method == "PATCH":
                 assert isinstance(body, dict)
@@ -190,6 +200,51 @@ def test_push_creates_a_private_tagged_repository_and_pushes_every_ref(
     assert isinstance(record, dict)
     assert record["category"] == "Project"
     assert record["repos"][0]["refs"]["refs/heads/main"] == head
+
+
+def _forge() -> forge.Forge:
+    """The fake server, as Forge sees it."""
+    cfg = GitConfig(
+        url="https://git.example.org",
+        git="file:///{owner}/{repo}.git",
+        owner=OWNER,
+        token_cmd="printf hunter2",
+        timeout=5,
+    )
+    return forge.Forge(cfg, "hunter2")
+
+
+def test_a_failed_tag_removes_the_repository_it_just_created(server: Server) -> None:
+    """Leaving it behind blocks every later run: gitrepo refuses an untagged copy."""
+    server.topics_status = 500
+    with pytest.raises(forge.ForgeError, match="the new repository was removed"):
+        _forge().create("c1", "desc")
+    assert ("DELETE", f"/repos/{OWNER}/c1", None) in server.calls
+    assert "c1" not in server.repos
+
+
+def test_a_failed_tag_that_cannot_be_cleaned_up_asks_for_a_manual_delete(server: Server) -> None:
+    server.topics_status = 500
+    server.delete_status = 403
+    with pytest.raises(forge.ForgeError) as exc:
+        _forge().create("c1", "desc")
+    assert f"delete {OWNER}/c1 on the server before retrying" in str(exc.value)
+
+
+def test_a_cleanup_that_cannot_be_reached_keeps_the_original_error(
+    server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server.topics_status = 500
+    real = server.request
+
+    def boom(method: str, url: str, *, token: str, body: object | None = None, timeout: float) -> forge.Reply:
+        if method == "DELETE":
+            raise forge.ForgeError("cannot reach the git server: connection refused")
+        return real(method, url, token=token, body=body, timeout=timeout)
+
+    monkeypatch.setattr(forge, "request", boom)
+    with pytest.raises(forge.ForgeError, match="tagging is off"):
+        _forge().create("c1", "desc")
 
 
 def test_a_second_push_is_up_to_date_and_creates_nothing(

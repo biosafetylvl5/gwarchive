@@ -659,6 +659,35 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a failed tagging call leaves an orphan repository that every later run refuses"
+    description: |
+      `Forge.create` made the repository private, then tagged it. When the
+      topic call failed it raised, and the repository stayed on the server
+      untagged. The ownership check treats a missing topic as a foreign copy
+      -- which it must, the topic is the security boundary -- so every later
+      run refused that name as "not a gwarchive copy", and only a manual
+      delete on the server cleared it. A push that hit a brief server fault
+      left a name that only a manual delete could free again.
+
+      The failed tag now deletes the repository it just created: it is ours,
+      private, empty and seconds old. The error says which happened -- that
+      the new repository was removed, or, when the delete itself failed too,
+      that the owner must delete it on the server before retrying. A failure
+      of the cleanup never replaces the original error.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/forge.py
+        - tests/test_git.py
+        - changelog/fix-audit.yaml
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
 
 removal:
   - title: "the `doc` extra and the docs build are gone"
