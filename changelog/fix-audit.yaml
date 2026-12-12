@@ -381,3 +381,26 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "offload dry run promises an offload the real run refuses for want of scratch space"
+    description: |
+      `offload --dry-run` printed `Would offload` for a folder the real run
+      then refused with "Not enough scratch space": the guard that measures
+      the staging volume was skipped whenever `--dry-run` was set, so the
+      prediction and the run disagreed in the one direction that matters.
+
+      The check now runs in both modes. It only stats free space, so a dry
+      run still creates nothing. `push` stages from the same directory but
+      has no such guard in either mode, so it has no dry-run asymmetry to fix.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

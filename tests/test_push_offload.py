@@ -1059,6 +1059,32 @@ def test_offload_refuses_when_scratch_space_is_short(
     assert (folder / "notes.txt").is_file()
 
 
+def test_offload_dry_run_refuses_when_scratch_space_is_short(
+    archive: Path,
+    tmp_path: Path,
+    sample: Path,
+    rclone_local: list[list[str]],
+    gzip_codec: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dry run must not predict the success the real run refuses."""
+    calls = rclone_local
+    folder = sample
+
+    class NoRoom:
+        free = 1
+
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: NoRoom())
+
+    res = run("offload", "P1", "--remote", tmp_path / "remote", "--dry-run", "--path", archive)
+    assert res.exit_code == 1
+    assert "scratch space" in res.stderr
+    assert "Would offload" not in res.stdout
+    assert calls == []
+    assert (folder / "notes.txt").is_file()
+    assert not (folder / naming.TOMBSTONE_NAME).exists()
+
+
 def test_offload_aborts_before_deleting_when_the_archive_is_short(
     archive: Path,
     tmp_path: Path,
