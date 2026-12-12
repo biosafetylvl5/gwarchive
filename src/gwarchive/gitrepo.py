@@ -356,6 +356,9 @@ def discover(folder: Path, cfg: GitConfig) -> list[Repo]:
                 "--is-bare-repository",
             ],
             cwd=path,
+            # An empty or broken .git must fail here, not walk up into the
+            # enclosing repository: that reported one git dir for two paths.
+            env={"GIT_CEILING_DIRECTORIES": str(path.parent.resolve())},
         )
         lines = proc.stdout.splitlines()
         if proc.returncode != 0 or len(lines) < 3:
@@ -389,7 +392,11 @@ def discover(folder: Path, cfg: GitConfig) -> list[Repo]:
                     repo.skipped = f"already there (remote {key[7:-4]} is on the server)"
                     break
         if not repo.skipped:
-            by_common[common] = repo
+            # A `.git` that is a symlink or a file naming an ancestor's git
+            # dir makes two paths one repository, and one stored name.
+            seen = by_common.setdefault(common, repo)
+            if seen is not repo:
+                repo.skipped = f"same repository as {seen.rel}"
     for repo, common in worktrees:
         main = by_common.get(common)
         if main is not None:

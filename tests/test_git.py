@@ -870,6 +870,39 @@ def test_a_submodule_is_skipped_until_it_opts_in(
     assert "p0001--top--sub" in server.repos
 
 
+def test_an_empty_nested_git_is_unreadable_and_not_the_parent_again(
+    archive: Path, server: Server, remote: Path
+) -> None:
+    assert run("create", "P", "Alpha", "--path", archive).exit_code == 0
+    parent = archive / "Project" / "P0001 Alpha"
+    make_repo(parent)
+    # What `--no-compress` leaves behind: a stripped repository keeps its
+    # directory but loses every ref, so only an empty .git survives the pull.
+    (parent / "sub" / ".git").mkdir(parents=True)
+    code, (entry,), _ = push_json(archive, remote, "--dry-run")
+    assert code == 0
+    repos = repos_of(entry)
+    by_path = {r["path"]: r for r in repos}
+    assert by_path["sub"]["skipped"] == "not a readable git repository"
+    assert by_path["."]["skipped"] is None
+    assert [r["path"] for r in repos] == [".", "sub"]
+
+
+def test_a_nested_git_pointing_at_the_parent_is_not_a_second_repository(
+    archive: Path, server: Server, remote: Path
+) -> None:
+    assert run("create", "P", "Alpha", "--path", archive).exit_code == 0
+    parent = archive / "Project" / "P0001 Alpha"
+    make_repo(parent)
+    (parent / "sub").mkdir()
+    (parent / "sub" / ".git").symlink_to(parent / ".git")
+    code, (entry,), _ = push_json(archive, remote, "--dry-run")
+    assert code == 0
+    by_path = {r["path"]: r for r in repos_of(entry)}
+    assert by_path["sub"]["skipped"] == "same repository as ."
+    assert by_path["."]["skipped"] is None
+
+
 def test_a_hashed_root_name_is_accepted_on_every_later_run(
     archive: Path, alpha: Path, server: Server, remote: Path
 ) -> None:

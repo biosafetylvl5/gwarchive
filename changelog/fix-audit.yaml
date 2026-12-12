@@ -272,3 +272,33 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "an empty nested git directory no longer makes the parent repository be pushed twice"
+    description: |
+      `discover` ran `git rev-parse` in each candidate directory without a
+      ceiling, so where the nested `.git` was unusable -- an empty directory,
+      or one whose refs `--no-compress` rclone dropped because it only ever
+      copied pack files -- git walked up and answered with the enclosing
+      repository's git dir. The parent was then pushed as both `p0001` and
+      `p0001--sub`, the two stored names overwrote each other in the one
+      `.git/config`, and every later run saw a shared stored name: push exited
+      1 and offload was refused for good.
+
+      The probe now runs with `GIT_CEILING_DIRECTORIES` set to the candidate's
+      parent, so a broken `.git` fails as "not a readable git repository"
+      instead of resolving to an ancestor. A candidate that resolves to a git
+      dir already claimed by another path -- a symlinked `.git`, or a `.git` file
+      naming an unrelated repository -- is now skipped as that repository
+      rather than becoming a second, colliding name.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
