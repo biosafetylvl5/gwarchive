@@ -28,7 +28,10 @@ def excluded(patterns: Sequence[str], path: str) -> bool:
     """rclone's glob rules: `*` stops at `/`, `**` crosses it, an unanchored pattern matches a tail.
 
     `fnmatch` says yes to `.gwarchive-cache/junk` for `.gwarchive-*`; rclone
-    does not, and that difference is what put junk on a real remote.
+    does not, and that difference is what put junk on a real remote. The
+    case-insensitivity is rclone's `--ignore-case`, which RCLONE_EXCLUDES
+    carries -- without it `.GWARCHIVE-offload.json` is a name APFS resolves to
+    the real tombstone but the filter lets through.
 
     shortcut: `?` stays a literal here; no entry in RCLONE_EXCLUDES uses it.
     """
@@ -36,7 +39,7 @@ def excluded(patterns: Sequence[str], path: str) -> bool:
     for pattern in patterns:
         body = re.escape(pattern).replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
         reaches = [path] if pattern.startswith("/") else tails
-        if any(re.fullmatch(body, tail) for tail in reaches):
+        if any(re.fullmatch(body, tail, re.IGNORECASE) for tail in reaches):
             return True
     return False
 
@@ -50,6 +53,10 @@ def configured(archive: Path) -> Path:
     (folder / ".access.toml").write_text('profile = "plain"\nshare = ["P0002"]\n')
     (folder / ".gwarchive-cache").mkdir()
     (folder / ".gwarchive-cache" / "junk").write_text("never travels\n")
+    # Upper case, and a different name so APFS does not resolve it to the
+    # directory above: the same file the tar filter must still refuse.
+    (folder / ".GWARCHIVE-Other").mkdir()
+    (folder / ".GWARCHIVE-Other" / "junk").write_text("never travels\n")
     return folder
 
 
@@ -66,7 +73,7 @@ def test_the_compressed_path_carries_the_config(
         members = tar.getnames()
 
     assert any(name.endswith(".access.toml") for name in members), members
-    assert not any(".gwarchive-" in name for name in members), members
+    assert not any(".gwarchive-" in name.lower() for name in members), members
 
 
 def test_the_loose_file_path_carries_the_config(
@@ -91,6 +98,7 @@ def test_the_loose_file_path_carries_the_config(
     call = next(c for c in rclone_local if c and c[0] == "copy")
     patterns = [value for flag, value in zip(call, call[1:], strict=False) if flag == "--exclude"]
     assert patterns, call
+    assert "--ignore-case" in call, call
 
     assert not excluded(patterns, ".access.toml"), patterns
     assert not excluded(patterns, "doc.txt"), patterns
@@ -98,6 +106,8 @@ def test_the_loose_file_path_carries_the_config(
     assert excluded(patterns, ".gwarchive-cache"), patterns
     assert excluded(patterns, ".gwarchive-cache/junk"), patterns
     assert excluded(patterns, "sub/.gwarchive-x/y"), patterns
+    assert excluded(patterns, ".GWARCHIVE-offload.json"), patterns
+    assert excluded(patterns, ".GWARCHIVE-cache/junk"), patterns
 
 
 @pytest.mark.skipif(shutil.which("rclone") is None, reason="no rclone on PATH; CI has none")
@@ -110,12 +120,16 @@ def test_real_rclone_drops_the_whole_namespace(tmp_path: Path) -> None:
     source = tmp_path / "source"
     (source / ".gwarchive-cache").mkdir(parents=True)
     (source / "sub" / ".gwarchive-x").mkdir(parents=True)
+    (source / ".GWARCHIVE-Other").mkdir()
     for name, body in {
         "doc.txt": "body\n",
         ".access.toml": 'profile = "plain"\n',
         ".gwarchive-cache/junk": "never travels\n",
         ".gwarchive-offload.json": "{}\n",
         "sub/.gwarchive-x/y": "never travels\n",
+        # Upper case, and a distinct name because APFS folds case: the same
+        # reserved namespace the tar filter already drops.
+        ".GWARCHIVE-Other/z": "never travels\n",
     }.items():
         (source / name).write_text(body)
 

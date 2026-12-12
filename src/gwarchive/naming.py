@@ -43,6 +43,13 @@ MAX_SUBNUMBER = 99
 # a remote. Its presence with a non-null ``offloaded_at`` makes the folder a
 # tombstone: the name and prefix stay, the bytes live on the remote.
 TOMBSTONE_NAME = ".gwarchive-offload.json"
+# The namespace prefix itself, in one place: ``_reserved_member`` matches it and
+# ``external.RCLONE_EXCLUDES`` builds its two globs from it.
+RESERVED_PREFIX = ".gwarchive-"
+# ``_reserved_member`` folds a member name's case before comparing, so both
+# patterns must already be lowercase -- an upper-case one would match nothing.
+assert TOMBSTONE_NAME.casefold() == TOMBSTONE_NAME
+assert RESERVED_PREFIX.casefold() == RESERVED_PREFIX
 
 
 # A prefix on its own, in any width it is accepted in: P1, p01, P0001
@@ -141,8 +148,14 @@ def _reserved_member(name: str) -> bool:
     AGENTS.md, "Agents", for the three independent mechanisms that strip this
     namespace. Applied on the way in *and* out: an archive may not be one we
     wrote. ``_reserved_path`` takes a path.
+
+    Folded first, because the filesystems this writes to are not all
+    case-sensitive: on a default APFS volume ``.GWARCHIVE-cache/`` IS
+    ``.gwarchive-cache/``, so a case-sensitive check let a member walk straight
+    over the tombstone it was meant to protect.
     """
-    return name == TOMBSTONE_NAME or name.startswith(".gwarchive-")
+    name = name.casefold()
+    return name == TOMBSTONE_NAME or name.startswith(RESERVED_PREFIX)
 
 
 def _reserved_path(path: Path, root: Path) -> bool:

@@ -25,7 +25,7 @@ import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from gwarchive.naming import TOMBSTONE_NAME
+from gwarchive.naming import RESERVED_PREFIX, TOMBSTONE_NAME
 from gwarchive.output import die, program, spinner
 
 # What the per-file rclone mirror must leave behind, so it carries the same set
@@ -34,13 +34,20 @@ from gwarchive.output import die, program, spinner
 # rclone's `*` stops at `/`, so `.gwarchive-*` alone excluded a file of that name
 # but still uploaded the CONTENTS of a `.gwarchive-cache/` directory; the `/**`
 # pattern is what prunes the directory.
+#
+# `--ignore-case` is rclone's default being wrong for these filesystems rather
+# than a preference: filters match case-sensitively, an APFS volume does not, so
+# a `.GWARCHIVE-cache/` travelled while the tar path dropped the very same file.
+# It applies to every rule in the invocation, and these excludes are the only
+# filters we ever hand rclone.
 RCLONE_EXCLUDES = [
+    "--ignore-case",
     "--exclude",
     TOMBSTONE_NAME,
     "--exclude",
-    ".gwarchive-*",
+    f"{RESERVED_PREFIX}*",
     "--exclude",
-    ".gwarchive-*/**",
+    f"{RESERVED_PREFIX}*/**",
 ]
 
 

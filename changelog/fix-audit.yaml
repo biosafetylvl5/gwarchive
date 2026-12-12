@@ -484,3 +484,33 @@ bug fix:
     date:
       start: null
       finish: null
+
+  - title: "the reserved metadata namespace is matched in any case"
+    description: |
+      `_reserved_member` compared the member name case-sensitively, and a
+      default APFS volume does not: `.GWARCHIVE-offload.json` is the tombstone
+      file, so a tar member of that name passed the extract filter and wrote
+      over the real record of where the folder's bytes are. The same check
+      guards the packing filter, the staging walk and the remote delete walk,
+      so an upper-case `.GWARCHIVE-cache/` was packed and uploaded too.
+
+      Names are folded before the comparison now, and the two lowercase
+      patterns are asserted as such at import. `RCLONE_EXCLUDES` gained
+      `--ignore-case`, since rclone's filters are case-sensitive by default and
+      would otherwise have disagreed with the other two mechanisms.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - changelog/fix-audit.yaml
+        - src/gwarchive/external.py
+        - src/gwarchive/naming.py
+        - tests/test_agent_roundtrip.py
+        - tests/test_tarball.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

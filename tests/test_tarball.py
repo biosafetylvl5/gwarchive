@@ -59,6 +59,27 @@ def test_extraction_drops_reserved_members(tmp_path: Path) -> None:
     assert not (dest / ".gwarchive-other").exists()
 
 
+def test_extraction_drops_reserved_members_in_any_case(tmp_path: Path) -> None:
+    """APFS folds case, so `.GWARCHIVE-offload.json` is the tombstone.
+
+    The check was case-sensitive: the member walked past it and, on the case-
+    insensitive volume the archive usually lives on, wrote over the real
+    tombstone -- losing the record of where the folder's bytes are.
+    """
+    assert naming._reserved_member(".GWARCHIVE-offload.json")
+    assert naming._reserved_member(".Gwarchive-cache")
+
+    obj = tmp_path / "sneaky.tar.gz"
+    hostile_archive(obj, [".GWARCHIVE-offload.json", ".Gwarchive-cache/x", "good.txt"])
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / naming.TOMBSTONE_NAME).write_text('{"keep": "me"}')
+
+    assert tarball.extract_archive(obj, dest, "tar.gz") == 1
+    assert (dest / naming.TOMBSTONE_NAME).read_text() == '{"keep": "me"}'
+    assert sorted(path.name for path in dest.rglob("*")) == [naming.TOMBSTONE_NAME, "good.txt"]
+
+
 def test_pick_codec_prefers_zstd_and_falls_back_to_gzip(monkeypatch: pytest.MonkeyPatch) -> None:
     """gzip is the fallback, not the default -- and the env can force either."""
     monkeypatch.setattr(shutil, "which", lambda _name: "/opt/homebrew/bin/zstd")
