@@ -318,6 +318,10 @@ def agent(
             # mechanism exists to prevent.
             raise die("--approve cannot be combined with --quiet", code=2)
         _print_config(text)
+        # The human answers here, after reading it and BEFORE it is recorded:
+        # an agent can rewrite the file between --show and --approve, so
+        # printing on the way to recording approved contents nobody saw.
+        typer.confirm(f"Approve {ACCESS_NAME} in {folder.name}?", err=True, abort=True)
         agentconf.approve(folder, text)
         ok(f"Approved {ACCESS_NAME} in {folder.name}")
         return

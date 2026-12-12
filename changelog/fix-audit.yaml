@@ -429,3 +429,26 @@ bug fix:
     date:
       start: null
       finish: null
+
+  - title: "approve records only what the human confirmed"
+    description: |
+      `agent --approve` printed the folder's `.access.toml` and recorded the
+      approval in the same step, so whatever an agent had written since the
+      user's `--show` was approved unseen: the contents only appeared on the
+      way to being trusted. It now prints them, asks for confirmation on
+      stderr, and records nothing if the answer is no -- exiting non-zero.
+      There is deliberately no `--yes`, which would undo the refusal of
+      `--json` and `--quiet`.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

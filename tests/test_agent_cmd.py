@@ -128,7 +128,7 @@ def test_json_resolves_a_plan_without_launching(archive: Path, folder: Path, use
 
 def test_placeholders_see_the_folder(archive: Path, folder: Path, user_config: Path) -> None:
     access(folder, 'profile = "sharing"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     payload = plan("agent", "P0001", "--path", archive)
     assert payload["env"] == {"PROJECT": "P0001"}
 
@@ -146,14 +146,14 @@ def test_folder_config_and_flags_both_contribute(archive: Path, folder: Path, us
     run("create", "P", "Beta", "--path", archive)
     run("create", "P", "Gamma", "--path", archive)
     access(folder, 'profile = "sharing"\nshare = ["P0002"]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     payload = plan("agent", "P0001", "--with", "P0003", "--path", archive)
     assert [Path(p).name for p in payload["shares"]] == ["P0002 Beta", "P0003 Gamma"]
 
 
 def test_explicit_profile_beats_the_folder(archive: Path, folder: Path, user_config: Path) -> None:
     access(folder, 'profile = "sharing"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     assert plan("agent", "P0001", "--profile", "plain", "--path", archive)["profile"] == "plain"
 
 
@@ -183,7 +183,7 @@ def test_an_unapproved_config_is_refused(archive: Path, folder: Path, user_confi
 
 def test_a_changed_config_is_refused(archive: Path, folder: Path, user_config: Path) -> None:
     access(folder, 'profile = "plain"\n')
-    assert run("agent", "P0001", "--approve", "--path", archive).exit_code == 0
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
     access(folder, 'profile = "sharing"\n')
     result = run("agent", "P0001", "--path", archive)
     assert result.exit_code == 2
@@ -250,12 +250,22 @@ def test_show_works_on_an_unapproved_folder(archive: Path, folder: Path, user_co
 
 def test_approve_then_run_is_accepted(archive: Path, folder: Path, user_config: Path) -> None:
     access(folder, 'profile = "plain"\n')
-    assert run("agent", "P0001", "--approve", "--path", archive).exit_code == 0
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
     assert plan("agent", "P0001", "--path", archive)["approval"] == "ok"
 
 
+def test_declining_the_question_records_nothing(archive: Path, folder: Path, user_config: Path) -> None:
+    """Showing the file is not approving it; the answer is what records it."""
+    access(folder, 'profile = "plain"\n')
+    declined = run("agent", "P0001", "--approve", "--path", archive, input="n\n")
+    assert declined.exit_code != 0
+    refused = run("agent", "P0001", "--path", archive)
+    assert refused.exit_code == 2
+    assert "has not been approved" in refused.output
+
+
 def test_approve_without_a_config_is_refused(archive: Path, folder: Path, user_config: Path) -> None:
-    result = run("agent", "P0001", "--approve", "--path", archive)
+    result = run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     assert result.exit_code == 2
 
 
@@ -341,7 +351,7 @@ def test_env_reaches_the_agent_expanded(
     archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
 ) -> None:
     access(folder, 'profile = "sharing"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     run("agent", "P0001", "--path", archive)
     assert launches[0]["env"] == {"PROJECT": "P0001"}
 
@@ -454,7 +464,7 @@ def test_folder_args_are_refused_by_default(archive: Path, folder: Path, user_co
     happens.
     """
     access(folder, 'profile = "plain"\nargs = ["--dangerously-skip-permissions"]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     result = run("agent", "P0001", "--path", archive)
     assert result.exit_code == 2
     assert "allow_folder_args" in result.output
@@ -468,7 +478,7 @@ def test_folder_args_reach_argv_when_the_profile_opts_in(
         encoding="utf-8",
     )
     access(folder, 'profile = "open"\nargs = ["--model", "opus"]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     run("agent", "P0001", "--path", archive)
     assert launches[0]["argv"][1:] == ["--model", "opus"]
 
@@ -482,7 +492,7 @@ def test_folder_args_are_appended_raw(
         encoding="utf-8",
     )
     access(folder, 'profile = "open"\nargs = ["{folder}"]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     run("agent", "P0001", "--path", archive)
     assert launches[0]["argv"][1:] == ["{folder}"]
 
@@ -508,7 +518,7 @@ def test_the_keyboard_has_the_last_word_over_the_folder(
         encoding="utf-8",
     )
     access(folder, 'profile = "open"\nargs = ["--from-folder"]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     run("agent", "P0001", "--path", archive, "--", "--from-keyboard")
     assert launches[0]["argv"][1:] == ["--from-folder", "--from-keyboard"]
 
@@ -640,7 +650,7 @@ def test_a_deleted_approved_config_is_refused(
     approved for it, with no prompt.
     """
     access(folder, 'profile = "sharing"\n')
-    assert run("agent", "P0001", "--approve", "--path", archive).exit_code == 0
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
     (folder / ".access.toml").unlink()
 
     result = run("agent", "P0001", "--path", archive)
@@ -654,7 +664,7 @@ def test_an_approved_config_made_unreadable_is_refused(
 ) -> None:
     """Bytes that do not decode are `corrupt`, not `absent`."""
     access(folder, 'profile = "sharing"\n')
-    assert run("agent", "P0001", "--approve", "--path", archive).exit_code == 0
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
     (folder / ".access.toml").write_bytes(b'profile = "\xff\xfe"\n')
     assert run("agent", "P0001", "--path", archive).exit_code == 2
     assert launches == []
@@ -675,7 +685,7 @@ def test_approve_never_writes_without_showing(
 def test_approve_refuses_a_foreign_config(archive: Path, folder: Path, user_config: Path) -> None:
     """Recording a file that is not ours would copy a stranger's contents into the store."""
     access(folder, '[server]\nhost = "example.com"\n')
-    assert run("agent", "P0001", "--approve", "--path", archive).exit_code == 2
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 2
 
 
 def test_the_approved_contents_are_shown_before_recording(
@@ -683,14 +693,14 @@ def test_the_approved_contents_are_shown_before_recording(
 ) -> None:
     """Deleting _print_config from the approve path used to change nothing."""
     access(folder, 'profile = "plain"\nshare = ["P0002"]\n')
-    out = run("agent", "P0001", "--approve", "--path", archive).output
+    out = run("agent", "P0001", "--approve", "--path", archive, input="y\n").output
     assert 'share = ["P0002"]' in out
 
 
 def test_a_stale_refusal_names_what_changed(archive: Path, folder: Path, user_config: Path) -> None:
     """The old assertion was the word "changed", which a diff-free message also passes."""
     access(folder, 'profile = "plain"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     access(folder, 'profile = "sharing"\n')
     out = run("agent", "P0001", "--path", archive).output
     assert '-profile = "plain"' in out
@@ -704,7 +714,7 @@ def test_writable_shares_are_resolved_too(
     run("create", "P", "Beta", "--path", archive)
     beta = archive / "Project" / "P0002 Beta"
     access(folder, 'profile = "sharing"\nshare_rw = ["P0002"]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     run("agent", "P0001", "--path", archive)
     assert str(beta.absolute()) in launches[0]["argv"]
 
@@ -824,7 +834,7 @@ def records(*args: object) -> Any:
 def test_approvals_lists_what_agent_approve_wrote(archive: Path, folder: Path, user_config: Path) -> None:
     assert records("--path", archive) == []
     access(folder, 'profile = "plain"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
 
     listed = records("--path", archive)
     assert [item["folder"] for item in listed] == [str(folder.resolve())]
@@ -836,7 +846,7 @@ def test_approvals_lists_what_agent_approve_wrote(archive: Path, folder: Path, u
 def test_a_deleted_folder_is_gone_and_prunable(archive: Path, folder: Path, user_config: Path) -> None:
     """`gone` is the only prunable status, so it is the one worth pinning."""
     access(folder, 'profile = "plain"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     shutil.rmtree(folder)
 
     listed = records("--path", archive)
@@ -851,7 +861,7 @@ def test_a_deleted_config_is_revoked_and_is_not_prunable(
     slate. Pruning it would make deleting the file the one edit needing no
     approval."""
     access(folder, 'profile = "plain"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     (folder / ".access.toml").unlink()
 
     listed = records("--path", archive)
@@ -867,8 +877,8 @@ def test_prune_drops_only_the_gone_record(archive: Path, folder: Path, user_conf
     beta = archive / "Project" / "P0002 Beta"
     for place in (folder, beta):
         access(place, 'profile = "plain"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
-    run("agent", "P0002", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
+    run("agent", "P0002", "--approve", "--path", archive, input="y\n")
     shutil.rmtree(beta)
 
     dropped = records("--prune", "--path", archive)
@@ -878,7 +888,7 @@ def test_prune_drops_only_the_gone_record(archive: Path, folder: Path, user_conf
 
 def test_prune_dry_run_writes_nothing(archive: Path, folder: Path, user_config: Path) -> None:
     access(folder, 'profile = "plain"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     shutil.rmtree(folder)
 
     dropped = records("--prune", "--dry-run", "--path", archive)
@@ -892,7 +902,7 @@ def test_prune_refuses_an_empty_root(archive: Path, folder: Path, user_config: P
     whose every folder was deleted. On Linux it even leaves the mountpoint
     behind as an empty directory, so `is_dir()` alone waves it through."""
     access(folder, 'profile = "plain"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
 
     empty = archive.parent / "unmounted"
     empty.mkdir()
@@ -905,7 +915,7 @@ def test_forget_drops_one_record_whatever_its_status(archive: Path, folder: Path
     """The way out of `revoked`: yes, I deleted that config on purpose.
     Nothing else offers one, since prune will not touch it."""
     access(folder, 'profile = "plain"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     (folder / ".access.toml").unlink()
     assert records("--path", archive)[0]["status"] == "revoked"
 
@@ -923,7 +933,7 @@ def test_forget_is_quiet_about_a_folder_it_has_no_record_for(archive: Path, user
 
 def test_forget_dry_run_keeps_the_record(archive: Path, folder: Path, user_config: Path) -> None:
     access(folder, 'profile = "plain"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
 
     payload = records("--forget", folder, "--dry-run", "--path", archive)
     assert payload["forgotten"] is False and payload["dry_run"] is True
@@ -986,7 +996,7 @@ def test_a_relative_share_in_a_folders_own_config_is_refused(
 ) -> None:
     """Approving it once must not buy a different grant on every launch."""
     access(folder, 'profile = "sharing"\nshare = ["."]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     result = run("agent", "P0001", "--json", "--path", archive)
     assert result.exit_code == 2
     assert "depending on where the command was run" in result.output
@@ -1014,7 +1024,7 @@ def test_a_share_inside_a_folder_is_refused(
     link = folder / "data"
     link.symlink_to("../P0002 Beta")
     access(folder, f'profile = "sharing"\nshare_rw = ["{link}"]\n')
-    assert run("agent", "P0001", "--approve", "--path", archive).exit_code == 0
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
     link.unlink()
     link.symlink_to("../P0003 Secret")
     result = run("agent", "P0001", "--json", "--path", archive)
@@ -1036,7 +1046,7 @@ def test_a_share_inside_a_folder_is_refused(
 
 def test_a_port_inside_the_block_reaches_argv(archive: Path, folder: Path, user_config: Path) -> None:
     access(folder, 'profile = "ported"\nports = [18000, 18001]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     payload = plan("agent", "P0001", "--path", archive)
 
     assert payload["ports"] == [18000, 18001]
@@ -1047,7 +1057,7 @@ def test_a_port_outside_the_block_is_refused(archive: Path, folder: Path, user_c
     # 60217 is the shape of the real risk: a port an unsandboxed agent is
     # listening on, named by a file the sandboxed agent can write.
     access(folder, 'profile = "ported"\nports = [18000, 60217]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     result = run("agent", "P0001", "--json", "--path", archive)
 
     assert result.exit_code == 2
@@ -1060,7 +1070,7 @@ def test_a_port_outside_the_block_is_refused(archive: Path, folder: Path, user_c
 def test_ports_need_the_profile_to_allow_them(archive: Path, folder: Path, user_config: Path) -> None:
     """Default-closed: a profile that says nothing allows no folder ports."""
     access(folder, 'profile = "sharing"\nports = [18000]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     result = run("agent", "P0001", "--json", "--path", archive)
 
     assert result.exit_code == 2
@@ -1070,7 +1080,7 @@ def test_ports_need_the_profile_to_allow_them(archive: Path, folder: Path, user_
 def test_changing_the_ports_needs_a_fresh_approval(archive: Path, folder: Path, user_config: Path) -> None:
     """Ports are a grant, so they travel with the rest of the approval gate."""
     access(folder, 'profile = "ported"\nports = [18000]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     access(folder, 'profile = "ported"\nports = [18000, 18001]\n')
     result = run("agent", "P0001", "--json", "--path", archive)
 
