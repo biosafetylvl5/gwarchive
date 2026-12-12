@@ -1085,6 +1085,34 @@ def test_offload_dry_run_refuses_when_scratch_space_is_short(
     assert not (folder / naming.TOMBSTONE_NAME).exists()
 
 
+def test_offload_reserves_a_tar_header_for_each_empty_file(
+    archive: Path,
+    tmp_path: Path,
+    folder: Path,
+    rclone_local: list[list[str]],
+    gzip_codec: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Payload bytes are not the whole cost: every member also carries a
+    512-byte tar header, so a tree of empty files needs room the size sum
+    cannot see. This passed with 100 bytes free and then died on ENOSPC.
+    """
+    (folder / "doc.txt").write_bytes(b"")
+    for n in range(49):
+        (folder / f"empty{n}").write_bytes(b"")
+
+    class NoRoom:
+        free = 100
+
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: NoRoom())
+
+    res = run("offload", "P1", "--remote", tmp_path / "remote", "--dry-run", "--path", archive)
+    assert res.exit_code == 1
+    assert "Not enough scratch space" in res.stderr
+    assert "Would offload" not in res.stdout
+    assert (folder / "doc.txt").is_file()
+
+
 def test_offload_aborts_before_deleting_when_the_archive_is_short(
     archive: Path,
     tmp_path: Path,

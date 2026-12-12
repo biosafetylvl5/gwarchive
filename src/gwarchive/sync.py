@@ -1,9 +1,9 @@
 """Transfer policy: staging, scratch space, retention defaults, target resolution.
 
-ensure_scratch_space sizes the need as payload bytes PLUS 512 per member,
+ensure_scratch_space sizes the need as payload bytes PLUS 512 per file,
 because tar headers dominate a tree of tiny files: 100,000 empty files measured
 as need=0, so the guard passed with one byte free and the write then died on
-ENOSPC.
+ENOSPC. Callers count files only, so directory headers go unreserved.
 
 offload writes its tombstone BEFORE deleting local files, so an interrupted
 offload reads as offloaded-with-leftovers rather than a silently emptied

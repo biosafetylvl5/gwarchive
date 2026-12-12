@@ -570,6 +570,32 @@ bug fix:
       start: null
       finish: null
 
+  - title: "offload reserves scratch space for the tar header of every file"
+    description: |
+      The scratch-space guard sized its need as payload bytes plus whatever
+      `--wip` would write, and the module docstring said it also counted 512
+      bytes per member -- but the code never did. A folder of empty files
+      therefore measured as need=0, so offload passed the check with almost no
+      free space and then died on ENOSPC with the archive half written. The
+      file count `compute_folder_stats` already returns is now charged a tar
+      header each. The docstring is corrected to say it counts files, not
+      directories.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - changelog/fix-audit.yaml
+        - src/gwarchive/commands/upload.py
+        - src/gwarchive/sync.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+
 removal:
   - title: "the `doc` extra and the docs build are gone"
     description: |

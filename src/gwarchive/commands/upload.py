@@ -454,7 +454,11 @@ def offload(
 
     # Folders are staged one at a time, so the largest of them is the
     # requirement; --wip first writes its objects into the folder's .git.
-    scratch = max((size + wip_bytes(run, folder) for _, folder, size, _ in measured), default=0)
+    # 512 per file: the tar header alone, so a tree of empty files still needs room.
+    scratch = max(
+        (size + 512 * count + wip_bytes(run, folder) for _, folder, size, count in measured),
+        default=0,
+    )
     if codec:
         # Checked before the prompt: the scratch cost is part of what the user
         # is agreeing to. Also in a dry run, which must not predict the success
