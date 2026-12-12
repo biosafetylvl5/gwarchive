@@ -216,19 +216,6 @@ def pull_archive(
     return name
 
 
-def determine_folder_category(folder: Path, base_path: Path) -> str:
-    try:
-        rel_parts = folder.relative_to(base_path).parts
-        if rel_parts and rel_parts[0] in CATEGORY_NAMES:
-            return rel_parts[0]
-    except ValueError:
-        pass
-    pfx = folder_prefix(folder.name)
-    if pfx and pfx[0] in CATEGORIES:
-        return CATEGORIES[pfx[0]]
-    return "Archive"
-
-
 def resolve_sync_targets(selector: str, base_path: Path, command: str = "push") -> list[tuple[str, Path]]:
     """Resolve a sync selector (category letter/name or prefix/path) to folders."""
     letter = category_letter_for(selector)
@@ -265,8 +252,9 @@ def resolve_sync_targets(selector: str, base_path: Path, command: str = "push") 
             fix=f"{program()} {command} {parent}",
         )
 
-    cat_name = determine_folder_category(source_path, base_path)
-    return [(cat_name, source_path)]
+    # parts comes from the resolved path, so return that folder too: the
+    # unresolved one is "." (or a symlink) and its name carries no prefix.
+    return [(parts[0], base_path / parts[0] / parts[1])]
 
 
 def carry_remotes(prev: Sequence[str], folder: Path, base_path: Path) -> list[str]:

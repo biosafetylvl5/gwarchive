@@ -1,0 +1,30 @@
+bug fix:
+  - title: "push and offload given `.` from inside a folder upload each other's data to the wrong remote place"
+    description: |
+      `resolve_sync_targets` validated the selector against the resolved
+      path but returned the path as typed. A bare `.` -- the obvious way to
+      push the folder you are already standing in -- has an empty file name,
+      so the category was guessed as `Archive` and the prefix recorded as
+      empty: `push .` uploaded `remote/.<stamp>.tar.gz` and
+      `offload . --no-compress` copied the files loose into
+      `remote/Archive/`. The same happened to a symlink to a folder, whose
+      remote name came from the link rather than the folder it points at.
+
+      The returned folder is now the one built from the resolved path's
+      category and name, so `.` and symlinked selectors land at their real
+      `<Category>/<Prefix Name>` on the remote and record the right prefix.
+      The category-guessing helper that only existed to serve the unresolved
+      path is deleted.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/sync.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

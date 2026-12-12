@@ -473,6 +473,27 @@ def test_sync_rejects_subfolders(archive: Path, rclone: Callable[..., list[list[
     assert "gwarchive push P0001" in res.stderr
 
 
+def test_sync_dot_selector_records_the_real_folder(
+    archive: Path,
+    rclone: Callable[..., list[list[str]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`push .` from inside a folder used the unresolved name, so the remote got ``.``."""
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "notes.txt").write_text("important data\n")
+
+    monkeypatch.chdir(folder)
+    res = run("push", ".", "--remote", "nas:archive", "--no-compress", "--path", archive)
+    assert res.exit_code == 0
+
+    assert calls[0] == ["copy", str(folder), "nas:archive/Project/P0001 Alpha", *external.RCLONE_EXCLUDES]
+    meta = tombstone.read_tombstone(folder)
+    assert meta is not None
+    assert meta["prefix"] == "P0001"
+
+
 def test_offload_dry_run_on_already_offloaded_folder_reports_instead_of_dying(
     archive: Path,
     rclone: Callable[..., list[list[str]]],
