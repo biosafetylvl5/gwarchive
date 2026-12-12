@@ -514,3 +514,30 @@ bug fix:
     date:
       start: null
       finish: null
+
+  - title: "extraction on python 3.11.0 to 3.11.3 clamps member modes"
+    description: |
+      Those patch releases predate `tarfile.data_filter`, so the extraction
+      fallback applied member modes verbatim: a set-user-id or set-group-id
+      bit survived a restore, and a directory member stored as 0o555 was
+      created read-only, after which its own children failed to extract and
+      the restore died.
+
+      The fallback now copies the member and clamps it first, matching the mode
+      rule in CPython's `tarfile._get_filtered_attrs`: files lose the high bits
+      and group/other write, keep owner read/write, and lose every execute bit
+      when the owner cannot execute; directories get 0o755.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - changelog/fix-audit.yaml
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

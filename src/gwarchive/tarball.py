@@ -24,6 +24,7 @@ tarball.pick_codec().
 """
 
 import contextlib
+import copy
 import hashlib
 import os
 import shutil
@@ -341,8 +342,19 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
                     target.unlink()
                 if hasattr(tarfile, "data_filter"):
                     archive.extract(info, path=str(folder), filter="data")
-                else:  # pragma: no cover -- Python 3.11.0 to 3.11.3
-                    archive.extract(info, path=str(folder))
+                else:  # Python 3.11.0 to 3.11.3, before filter="data" landed
+                    # Clamp modes the way CPython's tarfile.data_filter
+                    # (_get_filtered_attrs) does: no high bits, no group/other
+                    # write, owner rw, and a plain default mode for directories.
+                    safe = copy.copy(info)
+                    if info.isdir():
+                        safe.mode = 0o755
+                    else:
+                        mode = info.mode & 0o755
+                        if not mode & 0o100:
+                            mode &= ~0o111
+                        safe.mode = mode | 0o600
+                    archive.extract(safe, path=str(folder))
             except OSError as exc:
                 # A read-only file, a directory where the member is a file, or a
                 # full disk. Whoever called this has not touched the tombstone

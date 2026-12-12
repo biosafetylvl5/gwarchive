@@ -3,8 +3,10 @@
 Fixtures live in conftest.py.
 """
 
+import contextlib
 import io
 import shutil
+import stat
 import tarfile
 from pathlib import Path
 
@@ -78,6 +80,51 @@ def test_extraction_drops_reserved_members_in_any_case(tmp_path: Path) -> None:
     assert tarball.extract_archive(obj, dest, "tar.gz") == 1
     assert (dest / naming.TOMBSTONE_NAME).read_text() == '{"keep": "me"}'
     assert sorted(path.name for path in dest.rglob("*")) == [naming.TOMBSTONE_NAME, "good.txt"]
+
+
+def test_fallback_extraction_clamps_modes_without_the_data_filter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """3.11.0-3.11.3 predates filter="data", so extraction must clamp modes.
+
+    Unclamped, a setuid bit survives and a 0o555 directory member comes out
+    read-only, after which its own child cannot be written.
+    """
+    monkeypatch.delattr(tarfile, "data_filter")
+    # Modern tarfile defaults to data_filter when none is given; the identity
+    # filter makes extract() behave like 3.11.3, which applied modes verbatim.
+    monkeypatch.setattr(
+        tarfile.TarFile,
+        "extraction_filter",
+        staticmethod(lambda member, *_args: member),
+        raising=False,
+    )
+    obj = tmp_path / "modes.tar.gz"
+    with tarfile.open(obj, "w:gz") as tar:
+        locked = tarfile.TarInfo("locked")
+        locked.type = tarfile.DIRTYPE
+        locked.mode = 0o555
+        tar.addfile(locked)
+        child = tarfile.TarInfo("locked/child.txt")
+        child.size = 1
+        tar.addfile(child, io.BytesIO(b"x"))
+        suid = tarfile.TarInfo("setuid.bin")
+        suid.mode = 0o4755
+        suid.size = 1
+        tar.addfile(suid, io.BytesIO(b"x"))
+    dest = tmp_path / "dest"
+    dest.mkdir()
+
+    try:
+        assert tarball.extract_archive(obj, dest, "tar.gz") == 3
+    finally:
+        # A read-only directory would otherwise defeat tmp_path cleanup.
+        with contextlib.suppress(OSError):
+            (dest / "locked").chmod(0o755)
+
+    assert (dest / "locked" / "child.txt").read_text() == "x"
+    assert (dest / "locked").stat().st_mode & stat.S_IWUSR
+    assert stat.S_IMODE((dest / "setuid.bin").stat().st_mode) == 0o755
 
 
 def test_pick_codec_prefers_zstd_and_falls_back_to_gzip(monkeypatch: pytest.MonkeyPatch) -> None:
