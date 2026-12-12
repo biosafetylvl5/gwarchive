@@ -215,3 +215,32 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a folder moved inside another no longer hides its prefix from lookups and allocation"
+    description: |
+      `mv P0002 P0001` nested one prefixed folder inside another, and `cp`
+      into a prefix destination buried the copy the same way. `find`, `cd`
+      and `allocate_number` scan only a category's own level, so the buried
+      folder was invisible while its number stayed in use: the next `create`
+      issued P0002 a second time, `gcd P2` found only the new folder, and
+      moving the old one back was refused as taken.
+
+      `check_prefix_available` now refuses a move or copy whose target would
+      carry a prefix below the category level, exiting 2 with a hint to file
+      it under a category instead. Dry runs run the same guard, so they
+      predict the refusal. Subfolders (`P0001.01 X`) and unprefixed names are
+      untouched.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/destination.py
+        - src/gwarchive/commands/move.py
+        - tests/test_move.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

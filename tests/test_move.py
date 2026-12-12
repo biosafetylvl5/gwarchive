@@ -41,15 +41,18 @@ def test_errors_go_to_stderr_and_stdout_stays_clean(archive: Path) -> None:
 
 
 def test_no_traceback_when_copying_onto_an_existing_folder(archive: Path) -> None:
-    """This used to raise a raw FileExistsError."""
-    run("create", "M", "Assets", "--path", archive)
-    run("create", "P", "Alpha", "--path", archive)
-    result = run("cp", "M0001", "P0001", "--path", archive)
-    assert result.exit_code == 0
-    again = run("cp", "M0001", "P0001", "--path", archive)
-    assert again.exit_code == 1
-    assert "Traceback" not in (again.stderr + again.stdout)
-    assert "already exists" in again.stderr
+    """This used to raise a raw FileExistsError.
+
+    Unprefixed, in a literal folder: a prefixed source may not be buried inside
+    another folder, and the prefix guard would refuse before copytree runs.
+    """
+    (archive / "Inbox").mkdir()
+    (archive / "Shared" / "Inbox").mkdir(parents=True)
+    result = run("cp", archive / "Inbox", "Shared/", "--path", archive)
+    assert result.exit_code == 1
+    assert "Traceback" not in (result.stderr + result.stdout)
+    assert "already exists" in result.stderr
+    assert (archive / "Inbox").is_dir()
 
 
 def test_rename_command_exists_and_keeps_the_prefix(archive: Path) -> None:
@@ -87,6 +90,25 @@ def test_mv_refuses_a_move_that_would_duplicate_a_prefix(archive: Path) -> None:
     result = run("mv", archive / "Project" / "P0001 Alpha", "Archive", "--path", archive)
     assert result.exit_code == 1
     assert (archive / "Project" / "P0001 Alpha").is_dir()
+
+
+def test_mv_refuses_to_bury_a_folder_inside_another(archive: Path) -> None:
+    """`mv P2 P1` used to nest P0002 Two inside P0001 One.
+
+    Lookup and allocation scan only a category's own level, so the buried
+    folder was invisible: the next create reissued P0002, `gcd P2` found only
+    the new one, and moving the original back was refused as taken.
+    """
+    run("create", "P", "One", "--path", archive)
+    run("create", "P", "Two", "--path", archive)
+    for extra in ((), ("--dry-run",)):
+        result = run("mv", "P2", "P1", *extra, "--path", archive)
+        assert result.exit_code == 2
+        assert "inside a folder, not a category" in result.stderr
+    assert (archive / "Project" / "P0001 One").is_dir()
+    assert (archive / "Project" / "P0002 Two").is_dir()
+    assert run("create", "P", "Three", "--path", archive).exit_code == 0
+    assert (archive / "Project" / "P0003 Three").is_dir()
 
 
 def test_mv_dry_run_leaves_the_filesystem_alone(archive: Path) -> None:
@@ -151,12 +173,17 @@ def test_oldify_rejects_a_bad_date(archive: Path) -> None:
     assert "Invalid date format" in result.stderr
 
 
-def test_cp_into_a_prefix_destination(archive: Path, folder: Path) -> None:
-    """'cp foo P0001' used to create a literal ./P0001 directory."""
+def test_cp_into_a_prefix_destination_is_refused(archive: Path, folder: Path) -> None:
+    """'cp foo P0001' first created a literal ./P0001 directory; once that was
+    fixed it buried the copy inside P0001, where no lookup or allocation scan
+    could see it -- so M0001 could be issued again and the copy was unfindable.
+    """
     run("create", "M", "Assets", "--path", archive)
     result = run("cp", "M1", "P1", "--path", archive)
-    assert result.exit_code == 0
-    assert (folder / "M0001 Assets").is_dir()
+    assert result.exit_code == 2
+    assert "inside a folder, not a category" in result.stderr
+    assert (archive / "Material" / "M0001 Assets").is_dir()
+    assert not (folder / "M0001 Assets").exists()
     assert not (archive / "P0001").exists()
 
 

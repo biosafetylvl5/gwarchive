@@ -260,11 +260,31 @@ def check_no_overwrite(
 
 
 def check_prefix_available(target: Path, base_path: Path, source_path: Path | None) -> None:
-    """Refuse a move or copy that would produce two folders with one prefix."""
-    if rel(target.parent, base_path) not in CATEGORY_NAMES:
+    """Refuse a move or copy that would produce two folders with one prefix.
+
+    Also refuses burying a prefixed folder inside another folder: prefixes are
+    resolved only at a category's own level, so a nested one is both unfindable
+    and unallocated against.
+    """
+    prefix = folder_prefix(target.name)
+    at_category_level = rel(target.parent, base_path) in CATEGORY_NAMES
+
+    if prefix and not at_category_level:
+        # find, list and allocate_number scan one level under a category, so a
+        # prefixed folder nested deeper is invisible: its number is reissued to
+        # a new folder, the original drops out of every lookup, and moving it
+        # back is refused as taken.
+        raise die(
+            f"{display(target, base_path)} would sit inside a folder, not a category.\n"
+            f"Prefixes only resolve at a category's own level, so {prefix} would vanish from "
+            "find, cd and number allocation.",
+            fix=f"{program()} mv {prefix} Archive",
+            code=2,
+        )
+
+    if not at_category_level:
         return
 
-    prefix = folder_prefix(target.name)
     if not prefix:
         warn(f"{target.name} has no GWArchive prefix -- 'verify' will flag it.")
         return

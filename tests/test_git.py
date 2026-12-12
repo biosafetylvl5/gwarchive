@@ -1244,13 +1244,15 @@ def test_a_stored_owner_differing_only_in_case_is_the_same_owner(
 
 
 @pytest.mark.parametrize("root_repo", [False, True], ids=["plain", "into-a-repository"])
-def test_a_folder_moved_inside_another_keeps_its_repository(
+def test_a_folder_nested_inside_another_keeps_its_repository(
     archive: Path, alpha: Path, server: Server, remote: Path, root_repo: bool
 ) -> None:
-    """``mv P0002 P0001``: the stored name keeps P0002's prefix, and an ancestor still has it.
+    """A P0002 folder nested in P0001: the stored name keeps P0002's prefix, and an ancestor still has it.
 
     Its recorded path ``.`` now names P0001's own root, which always exists; when
     that root is a repository too, its stored name is P0001's, so it is no copy.
+    Built on disk directly: ``mv`` now refuses to bury a prefixed folder, but an
+    archive that predates that refusal can still hold one.
     """
     if root_repo:
         make_repo(alpha)
@@ -1259,8 +1261,7 @@ def test_a_folder_moved_inside_another_keeps_its_repository(
     assert run("push", "P", "--remote", remote, "--path", archive).exit_code == 0
     assert git(beta, "config", "gwarchive.git.repo") == "lab/p0002"
     first = commit(beta, "before the move")
-    assert run("mv", "P2", "P1", "--path", archive).exit_code == 0
-    moved = alpha / "P0002 Beta"
+    moved = beta.rename(alpha / beta.name)
     assert moved.is_dir()
     later = commit(moved, "after the move")
     code, (entry,), err = push_json(archive, remote)

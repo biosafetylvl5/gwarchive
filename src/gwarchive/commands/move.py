@@ -76,7 +76,7 @@ def mv(
 
     \b
       Archive  or  A    file the folder under that category
-      P0001             move the folder inside P0001
+      P0001             move a file (or unprefixed folder) inside P0001
       ./some/path       move to a literal filesystem path
       Some New Name     rename in place (see also: the 'rename' command)
 
