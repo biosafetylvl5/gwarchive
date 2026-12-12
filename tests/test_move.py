@@ -3,6 +3,7 @@
 Fixtures live in conftest.py.
 """
 
+import shlex
 from pathlib import Path
 
 import pytest
@@ -72,6 +73,25 @@ def test_mv_refuses_to_overwrite(archive: Path) -> None:
     assert "already exists" in result.stderr
     assert (archive / "Archive" / "stray.txt").read_text() == "old"
     assert (archive / "stray.txt").is_file()
+
+
+def test_the_force_hint_is_a_command_that_runs_as_printed(archive: Path) -> None:
+    """The hint is pasted into a shell, so a space in either argument must survive it.
+
+    Interpolated raw, `mv my notes.txt` split the hint into two arguments and
+    ran something else entirely.
+    """
+    (archive / "my notes.txt").write_text("new")
+    (archive / "Inbox Two").mkdir()
+    (archive / "Inbox Two" / "my notes.txt").write_text("old")
+    source = archive / "my notes.txt"
+    destination = archive / "Inbox Two"
+    result = run("mv", source, destination, "--path", archive)
+    assert result.exit_code == 1
+    line = next(one for one in result.stderr.splitlines() if "--force" in one)
+    command = line.split("try:", 1)[1].strip()
+    assert shlex.quote(str(destination)) in line
+    assert shlex.split(command) == ["gwarchive", "mv", str(source), str(destination), "--force"]
 
 
 def test_mv_force_overwrites(archive: Path) -> None:

@@ -208,7 +208,7 @@ def _shared_paths(selectors: list[str] | None, base_path: Path) -> list[str]:
             raise die(
                 f"cannot share {found.name}: it is offloaded",
                 code=2,
-                fix=f"{program()} restore {folder_prefix(found.name) or found.name}",
+                fix=f"{program()} restore {shlex.quote(folder_prefix(found.name) or found.name)}",
             )
         out.append(str(found.absolute()))
     return out
@@ -265,7 +265,7 @@ def agent(
         raise die(
             f"{folder.name} is offloaded; its files are on the remote",
             code=2,
-            fix=f"{program()} restore {folder_prefix(folder.name) or folder.name}",
+            fix=f"{program()} restore {shlex.quote(folder_prefix(folder.name) or folder.name)}",
         )
 
     # One read of the folder config, carried from here on. Re-reading it per
@@ -291,6 +291,10 @@ def agent(
         # Never ours and never approved: there is nothing to approve.
         approval = "absent"
 
+    # Quoted here because both hints below are commands the user pastes, and
+    # the selector is whatever they typed.
+    who = shlex.quote(selector) if selector else ""
+
     if approve:
         # Deliberately AFTER the refusals above: approving used to run first,
         # so it would happily record a symlinked, corrupt, foreign or
@@ -306,7 +310,7 @@ def agent(
             raise die(
                 "--approve cannot be combined with --dry-run or --json",
                 code=2,
-                fix=f"{program()} agent {selector or ''} --show   # then --approve".replace("  ", " "),
+                fix=f"{program()} agent {who} --show   # then --approve".replace("  ", " "),
             )
         # `output.QUIET`, not a from-import: the root callback writes that
         # module global at runtime, so a name bound at import time is the
@@ -341,7 +345,7 @@ def agent(
         raise die(
             reason,
             code=2,
-            fix=f"{program()} agent {selector or ''} --show   # then --approve".replace("  ", " "),
+            fix=f"{program()} agent {who} --show   # then --approve".replace("  ", " "),
         )
 
     user_state, user_data = agentconf.read_user_config()

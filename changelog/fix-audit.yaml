@@ -596,6 +596,41 @@ bug fix:
       start: null
       finish: null
 
+  - title: "hints quote the paths and names they tell you to type"
+    description: |
+      Every hint is a command to copy and run, and the ones that echo back a
+      path, folder name or selector interpolated it unquoted: `mv my notes.txt`
+      advised `gwarchive mv .../my notes.txt .../Inbox Two --force`, which the
+      shell splits into four arguments. Names carrying `$`, `;` or quotes were
+      worse. Two places hand-quoted with `"`, which breaks on a `"` or a `$`
+      of its own -- `rename`'s suggested new name and the `chmod -R` advice
+      after a failed pack or unpack. Every user-derived value in a hint now
+      goes through `shlex.quote`, leaving the text unchanged for names that
+      need no quoting.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - changelog/fix-audit.yaml
+        - src/gwarchive/commands/agent.py
+        - src/gwarchive/commands/browse.py
+        - src/gwarchive/commands/download.py
+        - src/gwarchive/commands/move.py
+        - src/gwarchive/commands/upload.py
+        - src/gwarchive/destination.py
+        - src/gwarchive/gitrepo.py
+        - src/gwarchive/paths.py
+        - src/gwarchive/sync.py
+        - src/gwarchive/tarball.py
+        - tests/test_move.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+
 removal:
   - title: "the `doc` extra and the docs build are gone"
     description: |

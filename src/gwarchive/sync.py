@@ -12,6 +12,7 @@ folder. The ordering is the safety property; it is not incidental.
 
 import contextlib
 import os
+import shlex
 import shutil
 import tempfile
 from collections.abc import Sequence
@@ -223,12 +224,15 @@ def resolve_sync_targets(selector: str, base_path: Path, command: str = "push") 
         cat_name = CATEGORIES[letter]
         cat_dir = base_path / cat_name
         if not cat_dir.exists():
-            raise die(f"No {cat_name} directory at {base_path}", fix=f"{program()} init --path {base_path}")
+            raise die(
+                f"No {cat_name} directory at {base_path}",
+                fix=f"{program()} init --path {shlex.quote(str(base_path))}",
+            )
         targets = iter_archive_folders(base_path, cat_name)
         if not targets:
             raise die(
                 f"No folders found in category {cat_name}",
-                fix=f'{program()} create {letter} "Name" --path {base_path}',
+                fix=f'{program()} create {letter} "Name" --path {shlex.quote(str(base_path))}',
             )
         return targets
 
@@ -249,7 +253,7 @@ def resolve_sync_targets(selector: str, base_path: Path, command: str = "push") 
         parent = sub_match.group(1) if sub_match else selector
         raise die(
             f"Sync works on top-level archive folders only; {source_path.name} is not one.",
-            fix=f"{program()} {command} {parent}",
+            fix=f"{program()} {command} {shlex.quote(parent)}",
         )
 
     # parts comes from the resolved path, so return that folder too: the

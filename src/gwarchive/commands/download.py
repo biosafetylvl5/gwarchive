@@ -4,6 +4,7 @@ These ARE merged, for the opposite reason to push/offload: they had drifted
 byte-for-byte apart once, comment included, and three of the four things only
 one of them did were bugs in the other. Here the shared body is the guarantee."""
 
+import shlex
 from pathlib import Path
 
 from gwarchive import clock
@@ -102,7 +103,7 @@ def _keep_local(
         if not local_count:
             raise die(
                 f"{shown} holds no local files; --keep-local would mark it restored with nothing there.",
-                fix=f"{program()} restore {folder_prefix(folder.name) or shown}",
+                fix=f"{program()} restore {shlex.quote(folder_prefix(folder.name) or shown)}",
             )
         recorded_count = _mint(existing_meta, "file_count")
         if recorded_count is not None and local_count < recorded_count and not yes:
@@ -196,7 +197,7 @@ def fetch_folders(
             raise die(
                 f"--version needs a recorded archive; {shown} has none.",
                 code=2,
-                fix=f"{program()} {command} {folder_prefix(folder.name) or selector}",
+                fix=f"{program()} {command} {shlex.quote(folder_prefix(folder.name) or selector)}",
             )
         _, file_count = compute_folder_stats(folder)
         will_skip = clear_offloaded and not offloaded and len(targets) > 1

@@ -13,6 +13,7 @@ One layer down was the cheaper answer than either.
 """
 
 import os
+import shlex
 from pathlib import Path
 
 from rich.text import Text
@@ -205,4 +206,4 @@ def compute_folder_stats(folder: Path) -> tuple[int, int]:
 
 def require_archive(base_path: Path) -> None:
     if not base_path.exists():
-        raise die(f"No archive at {base_path}", fix=f"{program()} init --path {base_path}")
+        raise die(f"No archive at {base_path}", fix=f"{program()} init --path {shlex.quote(str(base_path))}")

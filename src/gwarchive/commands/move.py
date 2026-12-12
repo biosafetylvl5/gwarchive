@@ -5,6 +5,7 @@ destination forms and about what --force means. cp allocates a FRESH prefix:
 a copy is a new thing. The other three carry the prefix along."""
 
 import os
+import shlex
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -136,7 +137,7 @@ def mv(
         base_path,
         force=force,
         dry_run=dry_run,
-        fix=f"{program()} mv {source} {destination} --force",
+        fix=f"{program()} mv {shlex.quote(source)} {shlex.quote(destination)} --force",
         would="Would move",
         done="Moved",
     )
@@ -168,7 +169,7 @@ def rename(
         base_path,
         force=False,
         dry_run=dry_run,
-        fix=f'{program()} rename {prefix} "{name} 2"',
+        fix=f"{program()} rename {prefix} {shlex.quote(name + ' 2')}",
         would="Would rename",
         done="Renamed",
         op="rename",
@@ -213,11 +214,15 @@ def cp(
     if not link and source_path.is_dir() and is_offloaded(source_path):
         raise die(
             f"{source_path.name} is offloaded -- there is nothing local to copy.",
-            fix=f"{program()} restore {source}",
+            fix=f"{program()} restore {shlex.quote(source)}",
         )
 
     check_no_overwrite(
-        target, base_path, force, source_path, fix=f"{program()} cp {source} {destination} --force"
+        target,
+        base_path,
+        force,
+        source_path,
+        fix=f"{program()} cp {shlex.quote(source)} {shlex.quote(destination)} --force",
     )
     ensure_directory(target.parent)
 
@@ -271,7 +276,7 @@ def oldify(
         base_path,
         force=False,
         dry_run=dry_run,
-        fix=f"{program()} oldify {source} --date {date}   # a different date",
+        fix=f"{program()} oldify {shlex.quote(source)} --date {date}   # a different date",
         would="Would move",
         done="Retired",
     )

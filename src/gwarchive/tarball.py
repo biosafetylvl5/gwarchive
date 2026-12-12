@@ -27,6 +27,7 @@ import contextlib
 import copy
 import hashlib
 import os
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -233,7 +234,7 @@ def create_archive(folder: Path, out: Path, codec: str) -> tuple[int, int]:
         except OSError as exc:
             raise die(
                 f"Could not pack {folder.name}: {exc.strerror or exc}",
-                fix=f'chmod -R +r "{folder}"   # then retry; nothing has been deleted',
+                fix=f"chmod -R +r {shlex.quote(str(folder))}   # then retry; nothing has been deleted",
             ) from exc
 
     with _tar_stream(out, codec, write=True) as archive:
@@ -329,6 +330,7 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
     """
     written = 0
     refused = 0
+    folder_arg = shlex.quote(str(folder))
     with _tar_stream(path, codec, write=False) as archive:
         for info in archive:
             if not _vet_member(info, folder):
@@ -361,7 +363,7 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
                 # yet, so the recorded copy is still there to retry from.
                 raise die(
                     f"Could not unpack {info.name} into {folder.name}: {exc.strerror or exc}",
-                    fix=f'chmod -R u+w "{folder}"   # then retry; the remote copy is untouched',
+                    fix=f"chmod -R u+w {folder_arg}   # then retry; the remote copy is untouched",
                 ) from exc
             written += 1
     if refused:

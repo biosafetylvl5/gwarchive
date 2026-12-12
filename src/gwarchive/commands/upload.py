@@ -12,6 +12,7 @@ offload writes its tombstone BEFORE deleting anything, so an interrupted
 offload reads as offloaded-with-leftovers rather than a silently emptied
 folder."""
 
+import shlex
 import tempfile
 from pathlib import Path
 
@@ -403,7 +404,7 @@ def offload(
             shown = display(lone_folder, base_path)
             raise die(
                 f"{shown} holds no files to offload.",
-                fix=f"{program()} find {folder_prefix(lone_folder.name) or shown}",
+                fix=f"{program()} find {shlex.quote(folder_prefix(lone_folder.name) or shown)}",
             )
         for _, folder in empty:
             if not as_json:

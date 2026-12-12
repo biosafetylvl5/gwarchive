@@ -20,6 +20,7 @@ import hashlib
 import math
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -989,11 +990,11 @@ def hint_lines(repo: Repo, run: GitRun, retry: str) -> list[str]:
         url = run.cfg.push_url(repo.repo)
         for ref in unknown:
             short = ref.ref.removeprefix("refs/heads/").removeprefix("refs/tags/")
-            lines.append(f'git -C "{repo.path}" fetch {url} {short}')
+            lines.append(f"git -C {shlex.quote(str(repo.path))} fetch {url} {short}")
     if repo.refused():
         note = "   # overwrites the refused refs" + (", including commits never fetched" if unknown else "")
         lines.append(f"{retry} --force-git{note}")
     lines.extend(repo.fixes)
     if repo.refused() or repo.error:
-        lines.append(f'git -C "{repo.path}" config gwarchive.git.skip true')
+        lines.append(f"git -C {shlex.quote(str(repo.path))} config gwarchive.git.skip true")
     return lines

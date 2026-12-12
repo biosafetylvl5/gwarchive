@@ -11,6 +11,7 @@ printed "Would move" and exited 0 for a destination the real command rejects.
 """
 
 import os
+import shlex
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -333,4 +334,4 @@ def locate_source(source: str, base_path: Path) -> Path:
     found = resolve_prefix(source, base_path, quiet=True)
     if found:
         return found
-    raise die(f"Source not found: {source}", fix=f"{program()} find {source}")
+    raise die(f"Source not found: {source}", fix=f"{program()} find {shlex.quote(source)}")

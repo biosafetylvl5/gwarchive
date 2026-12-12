@@ -4,6 +4,7 @@ find exits 1 on no match so it composes like grep. Both assert through --json
 in the suite rather than against rendered box drawing."""
 
 import re
+import shlex
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated
@@ -68,7 +69,10 @@ def list_folders(
         if as_json:
             emit_json([])
             raise typer.Exit(1)
-        raise die(f"No {category_name} directory at {base_path}", fix=f"{program()} init --path {base_path}")
+        raise die(
+            f"No {category_name} directory at {base_path}",
+            fix=f"{program()} init --path {shlex.quote(str(base_path))}",
+        )
 
     rows: list[dict[str, object]] = []
     for _, item in iter_archive_folders(base_path, category_name):
