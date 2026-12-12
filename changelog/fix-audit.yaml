@@ -58,3 +58,30 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a share path inside a folder is refused, instead of being resolved to whatever it points at"
+    description: |
+      A shared path was resolved through symlinks, so a link inside a folder
+      approved as a grant of its target: with `data -> ../P0002 Beta`, the
+      folder's own `.access.toml` naming `/archive/Project/P0001 Alpha/data`
+      was approved as a share of P0002 Beta. Repointing `data` at P0003 Secret
+      left that text unchanged -- so the approval still read `ok` and the
+      agent was handed P0003 read-write without anyone agreeing to it.
+
+      A path share now has to name a folder by its own two components under
+      the archive root, judged without following any symlink, and the folder
+      it grants is built from those components rather than from the path as
+      typed. A path naming something inside a folder is refused with exit 2,
+      the same way the archive root and a category already were.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

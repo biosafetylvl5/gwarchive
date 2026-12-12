@@ -1000,6 +1000,29 @@ def test_a_real_folder_is_still_shareable_by_path(archive: Path, folder: Path, u
     assert payload["shares"] == [str(beta.resolve())]
 
 
+def test_a_share_inside_a_folder_is_refused(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """A share of `data -> ../P0002 Beta` resolved to P0002 and approved as one.
+
+    Repointing `data` at P0003 Secret left the text unchanged, so the approval
+    still read `ok` and the agent got P0003 read-write without anyone agreeing
+    to it. Two components, judged without following the link.
+    """
+    run("create", "P", "Beta", "--path", archive)
+    run("create", "P", "Secret", "--path", archive)
+    link = folder / "data"
+    link.symlink_to("../P0002 Beta")
+    access(folder, f'profile = "sharing"\nshare_rw = ["{link}"]\n')
+    assert run("agent", "P0001", "--approve", "--path", archive).exit_code == 0
+    link.unlink()
+    link.symlink_to("../P0003 Secret")
+    result = run("agent", "P0001", "--json", "--path", archive)
+    assert result.exit_code == 2
+    assert "not a folder in it" in result.output
+    assert launches == []
+
+
 # ---------------------------------------------------------------------------
 # Ports
 #

@@ -17,6 +17,7 @@ wait behind resolving a profile.
 # shared dictionary keeps flagging them everywhere else.
 # cspell:ignore dryrun approv
 
+import os
 import shlex
 import shutil
 import textwrap
@@ -172,20 +173,28 @@ def _shared_paths(selectors: list[str] | None, base_path: Path) -> list[str]:
                     code=2,
                     fix="name it by prefix, or give the path in full",
                 )
-            parts = parts_below(candidate.resolve(), base_path)
+            # abspath, never resolve: a symlink inside a folder resolves to
+            # whatever it points at NOW, so `data -> ../P0002 Beta` approves
+            # as a share of P0002 and then, repointed at P0003 with the text
+            # unchanged, still approves `ok` while granting P0003. Judged by
+            # its spelling, the share names something inside P0001 and is
+            # refused -- which is also what makes two components the whole
+            # rule: anything deeper is a folder's CONTENTS, not a folder.
+            parts = parts_below(Path(os.path.abspath(candidate)), base_path)
             if parts is None:
                 raise die(
                     f"cannot share {selector}: it is outside the archive",
                     code=2,
                     fix="shares name folders in the archive; copy what the agent needs into one",
                 )
-            if not _names_a_folder(parts):
+            if len(parts) != 2 or not _names_a_folder(parts):
                 raise die(
-                    f"cannot share {selector}: that is the archive itself or a category, not a folder in it",
+                    f"cannot share {selector}: that is the archive itself, a category, or something "
+                    "inside a folder, not a folder in it",
                     code=2,
                     fix="shares name one numbered folder, so the grant is something you can audit",
                 )
-            found: Path | None = candidate.resolve()
+            found: Path | None = base_path / parts[0] / parts[1]
         else:
             # quiet: resolve_prefix prints its own miss, and a second message
             # made one typo report the same failure twice in different words
