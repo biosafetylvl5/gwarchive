@@ -222,6 +222,12 @@ words:
   - zipapp
   - zipimport
   - zstd
+  # Git's own config keys, spelled the way git spells them.
+  - askpass
+  - ASKPASS
+  - gitproxy
+  - receivepack
+  - uploadpack
 ignoreWords:
   - norecursedirs
   - venv

@@ -6,11 +6,13 @@ file:// push URL), and a fake ``forge.request`` plays the Gitea API, creating
 the bare repository when asked to create one.
 """
 
+import http.server
 import json
 import os
 import re
 import subprocess
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1915,3 +1917,82 @@ def test_git_safety_disarms_credential_helpers_and_the_ext_transport() -> None:
     flat = " ".join(GIT_SAFETY)
     assert "credential.helper=" in flat
     assert "protocol.ext.allow=never" in flat
+
+
+class _AuthWall(http.server.BaseHTTPRequestHandler):
+    """A remote that demands a password and never accepts one."""
+
+    hits = 0
+
+    def do_GET(self) -> None:  # noqa -- called by the stdlib server
+        type(self).hits += 1
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="git"')
+        self.end_headers()
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa
+        pass
+
+
+@pytest.fixture
+def auth_wall() -> Iterator[tuple[str, type[_AuthWall]]]:
+    """An https-ish remote on 127.0.0.1 that answers 401 to everything."""
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _AuthWall)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{srv.server_port}/{{owner}}/{{repo}}.git", _AuthWall
+    finally:
+        srv.shutdown()
+        thread.join()
+
+
+def test_a_repository_cannot_choose_the_askpass_program(
+    archive: Path,
+    alpha: Path,
+    remote: Path,
+    server: Server,
+    auth_wall: tuple[str, type[_AuthWall]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reproduced before the fix: the 401 ran the repository's askPass program.
+
+    GIT_TERMINAL_PROMPT=0 covers a terminal prompt, not askPass, so `--dry-run`
+    reached the remote and then ran a script the repository named.
+    """
+    url, wall = auth_wall
+    assert push_json(archive, remote)[0] == 0, "the server has to already hold the repository"
+    monkeypatch.setenv("GWARCHIVE_GITEA_GIT", url)
+    repo = alpha / "src" / "tool"
+    marker = tmp_path / "askpass-ran"
+    script = tmp_path / "askpass.sh"
+    script.write_text(f"#!/bin/sh\ntouch {marker}\necho someone\necho secret\n")
+    script.chmod(0o755)
+    git(repo, "config", "core.askPass", str(script))
+
+    code, _, err = push_json(archive, remote, "--dry-run")
+    assert wall.hits, "git never reached the remote, so this proved nothing"
+    assert code == 1, err
+    assert not marker.exists(), "a repository's askPass program ran during --dry-run"
+
+
+def test_a_repository_cannot_choose_a_gitproxy_program(tmp_path: Path) -> None:
+    """core.gitProxy runs a program, and a repository's insteadOf reaches it.
+
+    Reproduced before the fix against a real `ls-remote`: the config rewrote
+    https to git://, and the proxy script ran before the connection did. No
+    `-c core.gitProxy=` value overrides the repository's, so git:// is refused.
+    """
+    repo = make_repo(tmp_path / "r")
+    marker = tmp_path / "proxy-ran"
+    script = tmp_path / "proxy"
+    script.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    script.chmod(0o755)
+    git(repo, "config", "core.gitProxy", str(script))
+    git(repo, "config", "url.git://127.0.0.1:1/x.insteadOf", "https://example.invalid/url")
+
+    proc = external.run_git(["ls-remote", "https://example.invalid/url"], cwd=repo)
+    assert proc.returncode != 0
+    assert "not allowed" in proc.stderr, proc.stderr
+    assert not marker.exists(), "a repository's gitProxy program ran during ls-remote"

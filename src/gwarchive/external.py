@@ -185,10 +185,19 @@ GIT_SAFETY = [
     # off.
     "-c",
     "credential.helper=",
+    # The same program a helper would be, by another name, and prompts off does
+    # not stop it: a 401 from an https remote is enough, dry run included.
+    "-c",
+    "core.askPass=",
     # `ext::` is a transport whose URL IS a command line. Nothing here uses
     # it, and a URL can come from the repository's own remotes.
     "-c",
     "protocol.ext.allow=never",
+    # git:// likewise runs core.gitProxy, which no `-c core.gitProxy=` value
+    # overrides and which an insteadOf rewrite is enough to reach. No Gitea
+    # push URL is git://, so refusing the transport is the lever that works.
+    "-c",
+    "protocol.git.allow=never",
 ]
 
 

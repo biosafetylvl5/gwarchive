@@ -85,3 +85,41 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a repository can no longer name the program git runs for credentials"
+    description: |
+      `GIT_SAFETY` reset `credential.helper` so a repository's own config
+      could not name a credential program, but left `core.askPass` alone --
+      the same program by another name. `GIT_TERMINAL_PROMPT=0` covers a
+      terminal prompt, not askPass: git runs it as a helper, so a 401 from the
+      remote was enough. A repository in an archive folder could therefore make
+      `push --dry-run`, whose pre-flight `ls-remote` never writes anything,
+      execute a script of its choosing. Every git invocation now carries
+      `-c core.askPass=`. The user's own `GIT_ASKPASS` in the environment still
+      wins over config, which is theirs to set.
+
+      `core.gitProxy` was the other live one: `git://` runs it as a program,
+      a repository-local `url.<base>.insteadOf` is enough to reach that
+      transport from the URL we hand git, and no `-c core.gitProxy=` value
+      overrides a value from the repository's own config. No Gitea push URL is
+      `git://`, so `protocol.git.allow=never` refuses the transport outright,
+      alongside the existing `protocol.ext.allow=never`.
+
+      Checked and left alone: `core.pager` and `diff.external` never run
+      because stdout is a pipe and no diff command is issued;
+      `credential.<url>.helper` is already reset by the empty
+      `credential.helper`; `core.sshCommand` is handled by the ssh options;
+      `remote.<name>.uploadpack`/`receivepack` are read from the destination
+      repository, not the one being pushed.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/external.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
