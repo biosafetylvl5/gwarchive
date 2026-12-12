@@ -9,6 +9,7 @@ import pytest
 from conftest import run, runner
 
 from gwarchive import options
+from gwarchive.commands import structure
 
 
 def test_bracketed_names_survive_the_create_message(archive: Path) -> None:
@@ -119,3 +120,57 @@ def test_a_newline_name_can_no_longer_reissue_a_prefix(archive: Path) -> None:
     run("create", "P", "x\ny", "--path", archive)
     run("create", "P", "Real", "--path", archive)
     assert [p.name for p in (archive / "Project").iterdir()] == ["P0001 Real"]
+
+
+@pytest.mark.parametrize(
+    ("name", "rival", "expected"),
+    [
+        # Alpha sorts first and keeps P0001; the concurrent folder is untouched.
+        ("Alpha", "Zed", ["P0001 Alpha", "P0001 Zed"]),
+        # Zed sorts later, so it gives P0001 back and lands on P0002 -- with no
+        # empty P0001 Zed left behind.
+        ("Zed", "Alpha", ["P0001 Alpha", "P0002 Zed"]),
+    ],
+)
+def test_a_concurrent_create_cannot_leave_two_folders_on_one_number(
+    archive: Path, monkeypatch: pytest.MonkeyPatch, name: str, rival: str, expected: list[str]
+) -> None:
+    """Two shells allocated P0001 at the same instant and both creations won,
+    because the names differed. One side now gives the number back.
+    """
+    allocate = structure.allocate_number
+    raced = [False]
+
+    def racing_allocate(category: str, base_path: Path) -> int:
+        number = allocate(category, base_path)
+        if not raced[0]:
+            raced[0] = True
+            (base_path / "Project" / f"{category}{number:04d} {rival}").mkdir()
+        return number
+
+    monkeypatch.setattr(structure, "allocate_number", racing_allocate)
+
+    assert run("create", "P", name, "--path", archive).exit_code == 0
+    assert sorted(p.name for p in (archive / "Project").iterdir()) == expected
+
+
+def test_a_concurrent_mksub_cannot_leave_two_subfolders_on_one_number(
+    archive: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same race one level down, where the rivals are the parent's children."""
+    run("create", "P", "Alpha", "--path", archive)
+    parent = archive / "Project" / "P0001 Alpha"
+    allocate = structure.allocate_subnumber
+    raced = [False]
+
+    def racing_allocate(parent_folder: Path, parent_prefix: str) -> int:
+        number = allocate(parent_folder, parent_prefix)
+        if not raced[0]:
+            raced[0] = True
+            (parent_folder / f"{parent_prefix}.{number:02d} Alpha").mkdir()
+        return number
+
+    monkeypatch.setattr(structure, "allocate_subnumber", racing_allocate)
+
+    assert run("mksub", "P1", "Zed", "--path", archive).exit_code == 0
+    assert sorted(p.name for p in parent.iterdir()) == ["P0001.01 Alpha", "P0001.02 Zed"]

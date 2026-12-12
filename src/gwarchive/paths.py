@@ -14,6 +14,7 @@ One layer down was the cheaper answer than either.
 
 import os
 import shlex
+from collections.abc import Iterable
 from pathlib import Path
 
 from rich.text import Text
@@ -179,6 +180,31 @@ def allocate_subnumber(parent_folder: Path, parent_prefix: str) -> int:
             f"a 2-digit subfolder suffix can hold."
         )
     return max_num + 1
+
+
+def yield_prefix(own: Path, rivals: Iterable[Path]) -> bool:
+    """Hand ``own``'s number back when a folder created concurrently sorts earlier.
+
+    Two shells scanning the tree in the same instant see the same next number
+    and create different names with it -- neither mkdir notices, so both would
+    hold a prefix that is meant to be unique and permanent. The folder whose
+    name sorts later is the one that loses: it removes its own still-empty
+    folder and the caller allocates again, so exactly one side keeps the
+    number and the retry cannot ping-pong. Names are unique, so there is always
+    a clear loser.
+
+    ``rivals`` are the folders carrying the same number. Returns True when the
+    caller should allocate again. Raises when the folder is no longer empty,
+    because something already wrote into it: it is kept and reported.
+    """
+    earlier = [other for other in rivals if other != own and other.name < own.name]
+    if not earlier:
+        return False
+    try:
+        os.rmdir(own)
+    except OSError as exc:
+        raise die(f"Prefix clash between {own} and {earlier[0]}; kept {own}, which is not empty") from exc
+    return True
 
 
 def transfer_message(verb: str, source: Path, target: Path, base_path: Path) -> Text:

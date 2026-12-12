@@ -688,6 +688,39 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "create and mksub hand the same number to two shells running at once"
+    description: |
+      Allocation scans the tree for the next free number and then makes the
+      folder. Two shells that scan in the same instant therefore got the same
+      number, and both `ensure_directory` calls succeeded because the names
+      differed -- `P0003 Alpha` next to `P0003 Zed`, both permanent, which
+      makes the prefix ambiguous and every later command that resolves it
+      fail. Nothing held a lock, and no mkdir ever saw the collision.
+
+      Both commands now re-check the number after making the folder. If
+      another folder carries it, the one whose name sorts later is the loser:
+      it removes its own still-empty folder and allocates again, so exactly one
+      side keeps the number and the retry cannot ping-pong. `os.rmdir` rather
+      than a recursive delete, so a folder something has already written into
+      is kept and reported instead of being destroyed. A pre-existing folder of
+      the same name is never ours to remove, and the retry is bounded at five
+      rounds. The two race tests plant the competing folder between the scan
+      and the recheck.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/structure.py
+        - src/gwarchive/paths.py
+        - tests/test_structure_cmds.py
+        - changelog/fix-audit.yaml
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
 
 removal:
   - title: "the `doc` extra and the docs build are gone"
@@ -727,3 +760,4 @@ removal:
     date:
       start: null
       finish: null
+
