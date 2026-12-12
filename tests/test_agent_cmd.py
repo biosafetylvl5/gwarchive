@@ -434,7 +434,13 @@ def test_a_planted_binary_in_the_folder_does_not_win(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """The concrete attack: a relative PATH entry plus a writable folder."""
+    """The concrete attack: a relative PATH entry, standing INSIDE the folder.
+
+    Running `g agent` from the folder is the ordinary case: the cwd is the one
+    the agent can write. A relative PATH entry then matches the folder's own
+    `bin/mytool`, and resolving that match against the cwd made it absolute --
+    so the planted binary was launched as the user, outside the sandbox.
+    """
     real = tmp_path / "realbin"
     real.mkdir()
     (real / "mytool").write_text("#!/bin/sh\necho real\n")
@@ -445,10 +451,24 @@ def test_a_planted_binary_in_the_folder_does_not_win(
     (planted / "mytool").chmod(0o755)
     user_config.write_text('default = "t"\n\n[profile.t]\ncommand = ["mytool"]\n', encoding="utf-8")
     # A relative entry FIRST, which is the whole hazard.
-    monkeypatch.setenv("PATH", f"bin:{real}")
+    monkeypatch.setenv("PATH", os.pathsep.join(["bin", str(real)]))
+    monkeypatch.chdir(folder)
     run("agent", "P0001", "--path", archive)
     assert launches, "should have launched"
-    assert Path(launches[0]["argv"][0]).parent == real, launches[0]["argv"][0]
+    resolved = Path(launches[0]["argv"][0])
+    assert resolved == (real / "mytool").resolve(), resolved
+    assert not resolved.is_relative_to(folder.resolve()), resolved
+
+
+def test_a_relative_command_path_is_refused(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """`./tool` names the cwd, and the cwd is what the agent can write."""
+    user_config.write_text('default = "t"\n\n[profile.t]\ncommand = ["./mytool"]\n', encoding="utf-8")
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 2
+    assert "relative path" in result.output
+    assert launches == []
 
 
 # ---------------------------------------------------------------------------

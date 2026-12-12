@@ -433,17 +433,28 @@ def agent(
     # ones that survived them: a view built earlier would describe a launch
     # that is not going to happen.
     grant_view = _grant_view(chosen, resolution)
-    # Resolve to an absolute path HERE, in the cwd we were launched from, and
-    # hand that to run_agent. Resolving by bare name and letting exec search
-    # again is a hole: run_agent chdirs into the folder first, so a relative
-    # PATH entry -- `bin`, `./node_modules/.bin`, an empty element -- would
-    # then resolve inside the agent-writable folder, and a planted binary wins.
-    resolved = shutil.which(argv[0])
+    # A command that names a directory is a path, and here it has to be an
+    # absolute one: `./tool` means "wherever I am standing", and once
+    # run_agent has chdir'd into the folder that is a place the agent writes.
+    if os.path.dirname(argv[0]) and not os.path.isabs(argv[0]):
+        raise die(
+            f"command {argv[0]!r} is a relative path, which would be looked for inside the folder",
+            code=2,
+            fix=f"give an absolute path, or a bare name found on PATH, in {agentconf.user_config_path()}",
+        )
+    # Search ONLY absolute PATH entries. A bare name would otherwise be looked
+    # up again by exec after run_agent chdirs into the folder, where a planted
+    # binary wins; and `which()` returns the entry that matched, so a relative
+    # one -- `bin`, `.`, an empty element -- would be handed back pointing
+    # inside that folder for us to resolve into an absolute path.
+    search = [entry for entry in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(entry)]
+    resolved = None
+    if search or os.path.isabs(argv[0]):
+        # An absolute argv[0] is checked directly and never consults `path`,
+        # so it still resolves when there is no absolute entry to search. An
+        # empty search would be split back into one relative entry instead.
+        resolved = shutil.which(argv[0], path=os.pathsep.join(search))
     if resolved is not None:
-        # which() returns the PATH entry that matched, so a relative entry --
-        # `bin`, `.`, an empty element -- comes back relative, and run_agent
-        # chdirs into the folder before exec. Resolving against the CURRENT
-        # directory here is what makes the earlier fix actually hold.
         resolved = str(Path(resolved).resolve())
     if resolved is None:
         raise die(

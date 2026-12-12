@@ -452,3 +452,35 @@ bug fix:
     date:
       start: null
       finish: null
+
+  - title: "a planted binary in the folder cannot answer a relative PATH entry"
+    description: |
+      The command was resolved with `shutil.which(argv[0])` over the whole of
+      `PATH`, then made absolute against the cwd. Running `g agent` from
+      inside the folder -- the ordinary case, since the folder is where you
+      work -- meant the cwd WAS the agent-writable folder, so a relative PATH
+      entry such as `bin`, `.`, `./node_modules/.bin` or an empty element
+      matched the folder's own planted `bin/<command>`; resolving it made
+      that absolute, and the planted binary was launched as the user with no
+      sandbox at all. The earlier fix only covered `run_agent`'s chdir, not a
+      cwd that was already the folder.
+
+      Only absolute `PATH` entries are searched now, so a relative entry
+      cannot match anything. A `command` that is itself a relative path --
+      `./tool` -- is refused with exit 2 instead of being resolved against
+      the cwd, for the same reason: after folder resolution the cwd is the
+      folder.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - AGENTS.md
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

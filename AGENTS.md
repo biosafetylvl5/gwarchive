@@ -268,10 +268,13 @@ Three rules the command keeps, each of which has already been broken once:
   approving something nobody saw.
 - **Every refusal happens before the exec**, cheapest first, because
   `run_agent` replaces the process and nothing after it runs.
-- **Resolve the binary to an ABSOLUTE path before handing it over.**
-  `run_agent` chdirs into the folder, so a bare name — or a relative result
-  from `shutil.which`, which returns the PATH entry that matched — re-resolves
-  inside a directory the agent can write.
+- **Resolve the binary to an ABSOLUTE path before handing it over**, and
+  search only absolute `PATH` entries. `run_agent` chdirs into the folder, so
+  a bare name re-resolves inside a directory the agent can write; and
+  `shutil.which` returns the PATH entry that matched, so a relative one —
+  `bin`, `.`, an empty element — resolves against a cwd that is the folder
+  itself whenever `g agent` is run from inside it. A `command` that is its own
+  relative path (`./tool`) is refused for the same reason.
 
 `gwarchive` is deliberately absent from `allowedPackages`: it resolves
 `GWARCHIVE_BASE` first, so every scanning command dies inside the sandbox.
