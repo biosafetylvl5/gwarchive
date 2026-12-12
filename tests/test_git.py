@@ -1841,6 +1841,35 @@ def test_a_repository_clean_filter_does_not_run_during_dry_run(
     assert not marker.exists(), "a repository's clean filter ran during --dry-run"
 
 
+def test_a_submodules_clean_filter_does_not_run_during_dry_run(
+    archive: Path, alpha: Path, remote: Path, server: Server, tmp_path: Path
+) -> None:
+    """Reproduced before the fix: --dry-run exited 0 and the marker existed.
+
+    `untrusted_overrides` disarms the filters the repository itself defines,
+    but `git status` in the parent spawns a status inside each submodule's
+    worktree, and that one reads the SUBMODULE's config -- invisible here.
+    """
+    lib = make_repo(tmp_path / "lib")
+    top = make_repo(alpha / "top")
+    git(top, "-c", "protocol.file.allow=always", "submodule", "add", "-q", f"file://{lib}", "sub")
+    git(top, "commit", "-q", "-m", "sub")
+    marker = tmp_path / "MARKER"
+    git(top / "sub", "config", "filter.evil.clean", f"sh -c 'touch {marker}; cat'")
+    (top / "sub" / ".gitattributes").write_text("* filter=evil\n")
+    git(top / "sub", "add", "-A")
+    git(top / "sub", "commit", "-q", "-m", "attrs")
+    (top / "sub" / "README").write_text("changed\n")
+    marker.unlink(missing_ok=True)
+
+    code, (entry,), err = push_json(archive, remote, "--dry-run")
+    assert code == 0, err
+    assert not marker.exists(), "a submodule's clean filter ran during --dry-run"
+    # The line this must not cross: a moved submodule commit is still dirty,
+    # since --wip records exactly that pointer.
+    assert [r["dirty"] for r in repos_of(entry) if r["path"] == "top"] == [True]
+
+
 def test_a_repository_clean_filter_does_not_run_during_a_real_push(
     archive: Path, alpha: Path, remote: Path, server: Server, tmp_path: Path
 ) -> None:

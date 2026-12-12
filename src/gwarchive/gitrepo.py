@@ -607,7 +607,18 @@ def _status(repo: Repo) -> None:
     """Dirty state and the untracked files --wip would include. Writes nothing."""
     if repo.bare:
         return
-    proc = _git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    # dirty: `git status` otherwise spawns a status inside each submodule's
+    # worktree, which reads that submodule's own config and runs its clean
+    # filters -- ones untrusted_overrides cannot see. Dirty content there is
+    # never part of --wip, which records only the submodule's commit.
+    proc = _git(
+        repo,
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignore-submodules=dirty",
+    )
     entries = proc.stdout.split("\0")
     i = 0
     while i < len(entries):

@@ -123,3 +123,41 @@ bug fix:
     date:
       start: null
       finish: null
+
+  - title: "A submodule's own clean filter no longer runs during pre-flight, dry run included"
+    description: |
+      `untrusted_overrides` disarmed the filter drivers defined in the
+      repository's own local config, but `git status` in the parent spawns a
+      status inside each submodule's worktree, and that one reads the
+      SUBMODULE's config -- a file this process never inspected. A submodule
+      with a local `filter.<name>.clean` and a `.gitattributes` selecting it
+      ran that command of its choosing on every `push`, including under
+      `--dry-run`, which is documented as read-only. Reproduced: the marker
+      file existed after a successful dry run.
+
+      `_status` now passes `--ignore-submodules=dirty`, so git reports a
+      moved submodule commit but never looks inside a submodule's worktree.
+      Dirty content there was never part of `--wip`, which records only the
+      submodule's commit pointer, so nothing that was pushed changes.
+
+      Checked for the same reach: `for-each-ref`, `cat-file`, `merge-base`,
+      `read-tree`, `write-tree`, `commit-tree`, `rev-parse`, `var`,
+      `ls-files`, `config` and `check-ref-format` never touch a worktree;
+      `add -A` against the temporary `--wip` index records the submodule's
+      commit as one entry without descending into it (verified: no filter
+      run); `push`,
+      `lfs push` and `ls-remote` send refs and objects only. `status` was the
+      only command that recursed.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
