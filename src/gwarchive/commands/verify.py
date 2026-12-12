@@ -53,6 +53,8 @@ from gwarchive.output import (
     note,
     ok,
     plural,
+    program,
+    refuse_unanswerable_prompt,
     warn,
 )
 from gwarchive.paths import (
@@ -433,6 +435,14 @@ def verify(
     --fix only creates missing category directories. Relocating unrecognized
     files is a separate, confirmed opt-in via --quarantine.
     """
+
+    # Refused before anything is collected or moved, and whether or not a
+    # stray turns up: a cron run that only refused when one did would work
+    # until the night it mattered. A dry run never prompts, so it is exempt.
+    if quarantine and as_json and not yes and not dry_run:
+        raise refuse_unanswerable_prompt(
+            "--quarantine asks before moving entries", f"{program()} verify --quarantine"
+        )
 
     issues: list[Issue] = [
         *collect_structure_issues(base_path),

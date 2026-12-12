@@ -404,3 +404,28 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "verify --json with --quarantine prompts, so the parser gets an empty stdout"
+    description: |
+      `verify --quarantine --json` without `--yes` asked "Move them?" on
+      stderr while stdout stayed empty: the run scanned everything, then a
+      script parsing the report got nothing to parse. The other prompting
+      commands refuse up front through `refuse_unanswerable_prompt`; verify
+      never did.
+
+      It now does, before any collection or move and whether or not a stray
+      turns up -- a nightly run that only refused on the night it mattered
+      would lose that night. A `--dry-run` is exempt because it never
+      prompts: the dry-run branch short-circuits the confirmation.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/verify.py
+        - tests/test_verify.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
