@@ -125,3 +125,24 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "two hints printed a folder path the shell would split"
+    description: |
+      The hint that offers to fetch a folder with leftovers, and the retry line
+      a `--json` run is given when it cannot answer the overwrite prompt, both
+      interpolated the path as typed. A folder name holds a space, so the
+      command they printed took different arguments from the ones intended.
+
+      Both are shell-quoted now, the way the other hints in this command are.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/download.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

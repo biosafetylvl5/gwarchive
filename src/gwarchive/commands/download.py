@@ -112,7 +112,7 @@ def _keep_local(
                 "This looks like the leftovers of an interrupted offload, not a full copy. Marking it "
                 "live and pushing it would replace the complete archive with a partial one.",
                 fix=(
-                    f"{program()} restore {folder_prefix(folder.name) or shown}"
+                    f"{program()} restore {shlex.quote(folder_prefix(folder.name) or shown)}"
                     "   # fetch the archive; add --keep-local --yes only if the partial copy is what you want"
                 ),
             )
@@ -245,7 +245,7 @@ def fetch_folders(
             if not yes:
                 raise refuse_unanswerable_prompt(
                     f"{command} asks before overwriting local files",
-                    f"{program()} {command} {selector}",
+                    f"{program()} {command} {shlex.quote(selector)}",
                 )
         elif not confirm_destructive(
             overwrite_summary(overwrite_targets, base_path), f"Proceed with {command}?", yes=yes

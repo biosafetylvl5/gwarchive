@@ -109,6 +109,44 @@ def as_python_3_11_0(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+def test_the_leftovers_hint_quotes_a_selector_with_spaces(archive: Path) -> None:
+    """A folder without a prefix is named by its path, which holds the space --
+    so the hint was a command of the wrong arguments.
+    """
+    folder = archive / "Project" / "Old stuff"
+    folder.mkdir()
+    (folder / "leftover.txt").write_text("half a pull\n")
+    tombstone.write_tombstone(
+        folder,
+        {
+            "offloaded_at": "2026-01-01T00:00:00",
+            "file_count": 40,
+            "remotes": ["nas:archive/Project/Old stuff"],
+        },
+    )
+
+    result = run("restore", str(folder), "--keep-local", "--path", archive)
+
+    assert result.exit_code == 1
+    assert "restore 'Project/Old stuff'" in result.stderr
+
+
+def test_the_json_refusal_hint_quotes_the_selector(
+    archive: Path, tmp_path: Path, sample: Path, rclone: Callable[..., list[list[str]]]
+) -> None:
+    """The retry line is a command line, and the selector it echoes can be a
+    path with a space in it -- which the shell would split.
+    """
+    calls = rclone()
+    remote = tmp_path / "remote"
+
+    result = run("pull", str(sample), "--remote", remote, "--json", "--path", archive)
+
+    assert result.exit_code == 2
+    assert f"pull '{sample}' --json --yes" in result.stderr
+    assert calls == []
+
+
 def test_pull_asks_rclone_to_bring_empty_directories_back(
     archive: Path, tmp_path: Path, rclone: Callable[..., list[list[str]]]
 ) -> None:
