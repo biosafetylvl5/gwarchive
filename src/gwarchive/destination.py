@@ -22,6 +22,7 @@ from gwarchive import clock
 from gwarchive.naming import (
     CATEGORIES,
     CATEGORY_NAMES,
+    SUBFOLDER_RE,
     category_letter_for,
     folder_descriptor,
     folder_prefix,
@@ -32,6 +33,7 @@ from gwarchive.naming import (
 from gwarchive.output import die, note, program, warn
 from gwarchive.paths import (
     allocate_number,
+    allocate_subnumber,
     display,
     find_folders_by_prefix,
     rel,
@@ -186,7 +188,12 @@ def resolve_destination(
         # P0001 and then died blaming permanence -- refusing the most natural
         # way to duplicate a folder, and blaming the wrong thing for it.
         name = source_path.name
-        if fresh_number and (prefix := folder_prefix(name)):
+        if fresh_number and (sub := SUBFOLDER_RE.match(name)):
+            # A copy of a subfolder is a new subfolder too: keeping `.01` gave
+            # the parent two of them, and verify flagged the duplicate.
+            number = allocate_subnumber(source_path.parent, sub.group(1))
+            name = f"{sub.group(1)}.{number:02d} {sub.group(3) or ''}"
+        elif fresh_number and (prefix := folder_prefix(name)):
             name = f"{prefix[0]}{allocate_number(prefix[0], base_path):04d} {folder_descriptor(name) or ''}"
         target = source_path.parent / rename_preserving_prefix(name.strip(), destination)
 

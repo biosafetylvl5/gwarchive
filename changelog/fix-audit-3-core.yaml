@@ -25,3 +25,27 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a copied subfolder gets its own sub-number instead of duplicating one"
+    description: |
+      `cp "P0001.01 Notes" Copy` left the copy called `P0001.01 Copy`: the
+      copy branch allocated a fresh number only for top-level folders, and a
+      subfolder name matches neither of the folder patterns that branch knew.
+      The parent then held two `.01` subfolders, which `verify` reported as an
+      error, and neither could be resolved on its own.
+
+      A copied subfolder now takes the next free sub-number under the same
+      parent, exactly as a copied top-level folder takes the next free prefix.
+      `mv` and `rename` still carry the number along.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/destination.py
+        - tests/test_move.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

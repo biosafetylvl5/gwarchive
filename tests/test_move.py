@@ -645,3 +645,17 @@ def test_a_copy_cannot_reuse_the_prefix_its_source_still_holds(archive: Path) ->
     assert "already taken" in result.stderr
     assert not target.exists()
     assert (archive / "Project" / "P0001 Alpha").is_dir()
+
+
+def test_copying_a_subfolder_allocates_a_new_subnumber(archive: Path) -> None:
+    """`cp "P0001.01 Notes" Copy` made a second P0001.01: the fresh-number
+    branch knew only top-level prefixes, so the copy reused the source's
+    sub-number and verify then reported two .01 subfolders.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    run("mksub", "P1", "Notes", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    result = run("cp", folder / "P0001.01 Notes", "Copy", "--path", archive)
+    assert result.exit_code == 0, result.stderr
+    assert sorted(p.name for p in folder.iterdir()) == ["P0001.01 Notes", "P0001.02 Copy"]
+    assert run("verify", "--path", archive).exit_code == 0
