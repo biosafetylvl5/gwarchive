@@ -2254,3 +2254,47 @@ def test_a_remote_in_another_case_is_still_the_archive(
     assert "archive itself" in res.stderr
     assert calls == []
     assert (folder / "doc.txt").read_text() == "body\n"
+
+
+def test_push_leaves_the_tombstone_an_offload_rewrote_during_the_git_step(
+    archive: Path, rclone: Callable[..., list[list[str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """push writes a second tombstone when the git step records something.
+
+    That write was built from the copy read before the git step, which runs
+    for minutes: an offload finishing in that window had its offloaded_at and
+    version index overwritten, and the push then reported a folder it never
+    copied as pushed.
+    """
+    rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+
+    from gwarchive.commands import upload
+
+    real_git_step = upload.git_step
+    record: dict[str, object] = {"repos": [{"name": folder.name}]}
+    fired: list[bool] = []
+
+    def git_step_then_offload(
+        run_state: object, target: Path, meta: dict[str, object], *, as_json: bool
+    ) -> dict[str, object] | None:
+        if not fired:
+            fired.append(True)
+            second = run(
+                "offload", "P1", "--no-compress", "--remote", "nas:other", "--yes", "--path", archive
+            )
+            assert second.exit_code == 0
+            return record
+        return real_git_step(run_state, target, meta, as_json=as_json)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(upload, "git_step", git_step_then_offload)
+
+    res = run("push", "P1", "--no-compress", "--remote", "nas:archive", "--path", archive)
+
+    assert res.exit_code == 1
+    assert "offloaded by another process" in res.stderr
+    assert tombstone.is_offloaded(folder)
+    assert not (folder / "doc.txt").exists()
+    assert (tombstone.read_tombstone(folder) or {})["remotes"] == [f"nas:other/Project/{folder.name}"]

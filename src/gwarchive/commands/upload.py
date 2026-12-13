@@ -281,7 +281,11 @@ def push(
         git_record = None if dry_run else git_step(run, folder, existing_meta, as_json=as_json)
         if git_record is not None:
             size, file_count = compute_folder_stats(folder)
-            write_tombstone(folder, {**existing_meta, "git": git_record})
+            # The git step can run for minutes. A second shell that offloaded
+            # the folder in it owns the tombstone, offloaded_at and version
+            # index; writing our pre-git copy back would drop all three.
+            if not is_offloaded(folder):
+                write_tombstone(folder, {**existing_meta, "git": git_record})
 
         meta: dict[str, object] = {
             **existing_meta,
@@ -367,6 +371,11 @@ def push(
             arch = meta.get("archive")
             if codec and isinstance(arch, dict):
                 pruned = prune_versions(arch, all_remotes, retain)
+
+        # The copy and the prune above both take time; this is the last chance
+        # to notice a second offload took the folder before our meta is written.
+        if not raced and not dry_run:
+            raced = is_offloaded(folder)
 
         git = git_row(run, folder, dry_run=dry_run)
         if raced:
@@ -599,7 +608,10 @@ def offload(
         git_record = None if dry_run else git_step(run, folder, existing_meta, as_json=as_json)
         if git_record is not None:
             size, file_count = compute_folder_stats(folder)
-            write_tombstone(folder, {**existing_meta, "git": git_record})
+            # Same window as push: an offload that finished during the git step
+            # owns the tombstone, offloaded_at and version index.
+            if not is_offloaded(folder):
+                write_tombstone(folder, {**existing_meta, "git": git_record})
         fg = run.folders.get(folder) if run else None
         git_ok = fg is None or not fg.failed()
 

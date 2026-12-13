@@ -27,3 +27,28 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a git step finishing after another shell offloaded the folder wrote a stale tombstone over it"
+    description: |
+      Both commands write the tombstone a second time, right after the git
+      step, from the copy read before it. The git step runs for minutes, and an
+      offload finishing in that window owns the folder: the write dropped its
+      `offloaded_at` and version index, so push reported a folder it never
+      copied as pushed, and the next push read it as a live empty folder.
+
+      The write is now skipped when the folder is offloaded, leaving the
+      other run's tombstone alone; push also re-checks after the prune, before
+      its final write, so a race in that window ends in the existing
+      "offloaded by another process" report instead of an overwrite.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
