@@ -47,3 +47,31 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "an offload finishing during a push was overwritten, and the next push pruned the only remote copy"
+    description: |
+      Both commands build their tombstone from a copy read before the long
+      rclone transfer, and write it back afterwards. An offload that finished
+      in that window owned the folder: push wrote its pre-upload copy over it,
+      dropping `offloaded_at` and the version index. The next push then found
+      0 local files, recorded an empty archive in place of the real version,
+      and the default `--keep 1` pruned the object itself -- the only copy
+      anywhere.
+
+      Neither command writes a tombstone over one another process offloaded:
+      the copy loop checks before each write and stops, the run reports the
+      folder as skipped, and exits 1 after its output. push also refuses (and,
+      in a batch, skips) a folder with no local files whose tombstone still
+      names a version, which is the state that race used to leave behind.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

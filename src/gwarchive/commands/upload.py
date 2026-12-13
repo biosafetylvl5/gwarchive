@@ -108,6 +108,17 @@ def _unsupported_member_report(folder: Path, base_path: Path, bad: list[Path]) -
     return f"{shown}: {sample}{more}"
 
 
+def _offloaded_meanwhile(folder: Path, meta: dict[str, object]) -> bool:
+    """True when another process offloaded `folder` after `meta` was read.
+
+    Both commands build their tombstone from a copy taken before a long rclone
+    transfer. Writing that copy back after an offload finished would drop its
+    offloaded_at and its version index -- and the next push would read the
+    emptied folder as an empty one.
+    """
+    return not meta.get("offloaded_at") and is_offloaded(folder)
+
+
 @app.command()
 def push(
     selector: Selector,
@@ -152,6 +163,7 @@ def push(
     confirm_force_git(run, yes=yes, dry_run=dry_run)
 
     results: list[dict[str, object]] = []
+    hard_exit = False
 
     for cat_name, folder in targets:
         existing_meta = require_tombstone(folder, base_path)
@@ -191,6 +203,31 @@ def push(
                     "prefix": folder_prefix(folder.name),
                     "category": cat_name,
                     "skipped": "offloaded",
+                    "git": None,
+                    "dry_run": dry_run,
+                }
+            )
+            continue
+
+        # 0 local files with a version on record is the state a push that
+        # overwrote an offload's tombstone leaves behind. Recording it here
+        # would replace the version index with nothing, and --keep 1 would
+        # then prune the object the index named.
+        arch = existing_meta.get("archive")
+        if not file_count and isinstance(arch, dict) and arch.get("versions"):
+            shown = display(folder, base_path)
+            if len(targets) == 1:
+                raise die(
+                    f"{shown} holds no local files, but its tombstone records a version on the remote.",
+                    fix=f"{program()} restore {shlex.quote(folder_prefix(folder.name) or shown)}",
+                )
+            warn(f"{shown}: skipped -- no local files, but its tombstone records a version on the remote")
+            results.append(
+                {
+                    "folder": shown,
+                    "prefix": folder_prefix(folder.name),
+                    "category": cat_name,
+                    "skipped": "empty",
                     "git": None,
                     "dry_run": dry_run,
                 }
@@ -240,6 +277,7 @@ def push(
 
         dests: list[str] = []
         pruned = 0
+        skip: str | None = None
 
         with tempfile.TemporaryDirectory(prefix="gwarchive-") as tmp:
             staged: Path | None = None
@@ -284,11 +322,16 @@ def push(
                     # `all_remotes` were the same list object, so this write
                     # only persisted the append by accident.
                     meta["remotes"] = all_remotes
+                    if _offloaded_meanwhile(folder, meta):
+                        skip = "offloaded-during-push"
+                        break
                     write_tombstone(folder, meta)
+
+        raced = not dry_run and (skip is not None or _offloaded_meanwhile(folder, meta))
 
         if dry_run:
             pruned = would_prune(existing_meta, dests, all_remotes, retain) if codec else 0
-        else:
+        elif not raced:
             # Pruned once every remote holds the new object: a failure above
             # raises before this line, so nothing old is removed until the new
             # copy exists everywhere it was asked to go.
@@ -297,7 +340,16 @@ def push(
                 pruned = prune_versions(arch, all_remotes, retain)
 
         git = git_row(run, folder, dry_run=dry_run)
-        if dry_run:
+        if raced:
+            # The other run's tombstone carries the offloaded_at and the index
+            # its delete step already acted on. Leave it alone.
+            skip = "offloaded-during-push"
+            hard_exit = True
+            warn(
+                f"{display(folder, base_path)}: offloaded by another process during the push; "
+                "its tombstone was left alone"
+            )
+        elif dry_run:
             if not as_json:
                 note(remote_message("Would push", display(folder, base_path), dests, git))
                 if codec:
@@ -329,6 +381,7 @@ def push(
                 "pruned": pruned,
                 "git": run.folder_json(folder) if run else None,
                 "dry_run": dry_run,
+                **({"skipped": skip} if skip else {}),
             }
         )
 
@@ -338,7 +391,7 @@ def push(
         emit_json(results)
     # Soft in push: everything above went ahead, and this is the one signal.
     # Not die(), which would skip the JSON document.
-    if run is not None and run.failed():
+    if hard_exit or (run is not None and run.failed()):
         raise typer.Exit(1)
 
 
@@ -484,6 +537,7 @@ def offload(
         warn_unattended(run, yes=yes)
 
     results: list[dict[str, object]] = []
+    hard_exit = False
 
     for cat_name, folder, existing_meta, _offloaded, size, file_count in states:
         if not dry_run:
@@ -536,6 +590,7 @@ def offload(
 
         dests: list[str] = []
         pruned = 0
+        skip: str | None = None
         # Taken before packing or copying -- which can take a while -- so
         # anything created or changed in between is never deleted sight
         # unseen. See sync.delete_archived_contents.
@@ -583,11 +638,16 @@ def offload(
                     # Record each successful copy immediately: if a later remote
                     # fails, the tombstone still knows where the data already is.
                     meta["remotes"] = all_remotes
+                    if _offloaded_meanwhile(folder, meta):
+                        skip = "offloaded-during-offload"
+                        break
                     write_tombstone(folder, meta)
+
+            raced = not dry_run and (skip is not None or _offloaded_meanwhile(folder, meta))
 
             if dry_run:
                 pruned = would_prune(existing_meta, dests, all_remotes, retain) if codec else 0
-            else:
+            elif not raced:
                 # Pruned once every remote holds the new object, and before the
                 # local files go: a failure above raises first, so nothing old
                 # is removed until the new copy exists everywhere.
@@ -596,7 +656,16 @@ def offload(
                     pruned = prune_versions(arch, all_remotes, retain)
 
             git = git_row(run, folder, dry_run=dry_run)
-            if dry_run:
+            if raced:
+                # The other run has already deleted what it offloaded, and its
+                # tombstone is the only index of what is on the remote.
+                skip = "offloaded-during-offload"
+                hard_exit = True
+                warn(
+                    f"{display(folder, base_path)}: offloaded by another process during the offload; "
+                    "its tombstone and local files were left alone"
+                )
+            elif dry_run:
                 if not as_json:
                     note(
                         remote_message(
@@ -649,9 +718,10 @@ def offload(
                 "remotes": all_remotes,
                 "archive": meta.get("archive"),
                 "pruned": pruned,
-                "offloaded": not dry_run and git_ok,
+                "offloaded": not dry_run and git_ok and not skip,
                 "git": run.folder_json(folder) if run else None,
                 "dry_run": dry_run,
+                **({"skipped": skip} if skip else {}),
             }
         )
 
@@ -659,5 +729,5 @@ def offload(
         git_batch_summary(run, dry_run=dry_run)
     if as_json:
         emit_json(results)
-    if run is not None and run.failed():
+    if hard_exit or (run is not None and run.failed()):
         raise typer.Exit(1)
