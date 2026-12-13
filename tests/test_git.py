@@ -748,12 +748,22 @@ def test_the_pushes_disarm_the_repository_lfs_transfer_agent(
     commit(tool, "big")
     git(tool, "config", "lfs.standalonetransferagent", "evil")
     git(tool, "config", "lfs.customtransfer.evil.path", "/bin/sh")
+    # git-lfs is faked so this runs where it is absent (the nix build sandbox);
+    # what is asserted is the argv, plus the effective config read below.
+    real_which = gitrepo.shutil.which
+    monkeypatch.setattr(
+        gitrepo.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name == "git-lfs" else real_which(name),
+    )
     real = external.run_git
     sent: list[list[str]] = []
 
     def record(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         if "push" in args:
             sent.append(list(args))
+        if "lfs" in args:
+            return subprocess.CompletedProcess(args, 0, "", "")
         return real(args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(external, "run_git", record)
