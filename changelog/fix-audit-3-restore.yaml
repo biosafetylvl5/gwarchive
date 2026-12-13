@@ -1,0 +1,29 @@
+bug fix:
+  - title: "restoring an archive whose members differ only in case silently lost one of them"
+    description: |
+      `extract_archive` unlinked an existing target before writing each file
+      and counted every member it wrote. On the case- and
+      normalization-folding volumes the archive usually lives on, an archive
+      written on a case-sensitive system holding both `Notes.txt` and
+      `notes.txt` restored to one file: the second write replaced the first,
+      the count still matched the recorded member count, and `restore` cleared
+      `offloaded_at` over the loss.
+
+      The `(device, inode)` of every file written is now recorded. Before a
+      member unlinks a local target, it checks whether that inode is one it
+      wrote earlier in this extraction and, if it is, reports both member
+      names and stops, with a hint to extract it on a case-sensitive
+      filesystem.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

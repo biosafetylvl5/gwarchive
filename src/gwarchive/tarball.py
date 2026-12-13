@@ -343,6 +343,10 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
     # The member whose bytes are on disk right now, if any: a cut stream stops
     # mid-write, and what it leaves is a prefix of the file, not the file.
     partial: Path | None = None
+    # (st_dev, st_ino) -> the member that wrote it. On a volume that folds case
+    # or Unicode normalization, two members can name one file: the second
+    # overwrote the first and the count still matched.
+    claimed: dict[tuple[int, int], str] = {}
     folder_arg = shlex.quote(str(folder))
     try:
         with _tar_stream(path, codec, write=False) as archive:
@@ -366,6 +370,19 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
                         and os.path.lexists(target)
                         and (target.is_symlink() or not target.is_dir())
                     ):
+                        with contextlib.suppress(OSError):
+                            found = target.stat()
+                            prior = claimed.get((found.st_dev, found.st_ino))
+                            if prior is not None:
+                                raise die(
+                                    f"{path.name} holds {prior} and {info.name}, which are one file here.",
+                                    fix=(
+                                        f"tar -xf {shlex.quote(path.name)}"
+                                        f" -C {shlex.quote(str(folder))}"
+                                        "   # on a case-sensitive filesystem: the archive came from one,"
+                                        " so both members are real"
+                                    ),
+                                )
                         target.unlink()
                     partial = target if info.isfile() else None
                     if hasattr(tarfile, "data_filter"):
@@ -416,6 +433,10 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
                         fix=fix,
                     ) from exc
                 partial = None
+                if info.isfile():
+                    with contextlib.suppress(OSError):
+                        found = target.stat()
+                        claimed[(found.st_dev, found.st_ino)] = info.name
                 written += 1
     except (tarfile.TarError, EOFError) as exc:
         if partial is not None:

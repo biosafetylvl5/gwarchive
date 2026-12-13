@@ -269,6 +269,42 @@ def test_extraction_replaces_a_symlink_that_points_at_a_directory(tmp_path: Path
     assert (dest / "real" / "keep.txt").read_text() == "not the archive's\n"
 
 
+def _folds_case(path: Path) -> bool:
+    """True when two names differing only in case are one directory entry here."""
+    probe = path / "Probe"
+    probe.write_text("x")
+    try:
+        return (path / "probe").exists()
+    finally:
+        probe.unlink()
+
+
+def test_extraction_refuses_two_members_this_volume_folds_into_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An archive written on a case-sensitive system can hold Notes.txt and
+    notes.txt. Here the second was written over the first and the member count
+    still matched, so the folder read as a complete restore.
+    """
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    if not _folds_case(dest):
+        pytest.skip("needs a filesystem that folds case")
+    obj = tmp_path / "both.tar.gz"
+    with tarfile.open(obj, "w:gz") as tar:
+        for name, payload in (("Notes.txt", b"upper\n"), ("notes.txt", b"lower\n")):
+            info = tarfile.TarInfo(name)
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
+
+    with pytest.raises(typer.Exit):
+        tarball.extract_archive(obj, dest, "tar.gz")
+
+    err = capsys.readouterr().err
+    assert "Notes.txt and notes.txt" in err
+    assert "case-sensitive" in err
+
+
 def test_a_clash_hint_names_the_file_in_the_way_not_the_member(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
