@@ -290,6 +290,11 @@ def _run_bounded(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        # Git prints config values and paths as the bytes it holds. A value
+        # that is not UTF-8 -- an old repository, a hand-edited config --
+        # raised UnicodeDecodeError out of communicate() and crashed every
+        # command that discovered repositories.
+        errors="surrogateescape",
         start_new_session=True,
     )
     try:

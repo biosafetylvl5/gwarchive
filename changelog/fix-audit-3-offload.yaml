@@ -71,3 +71,22 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a git config value that was not UTF-8 crashed every command that discovered repositories"
+    description: |
+      Git's output was decoded with `text=True` and no error handler, so a
+      value holding a byte such as `0xff` -- an old repository, a hand-edited
+      config -- raised `UnicodeDecodeError` out of `communicate()` during
+      repository discovery, before the command could do anything.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/external.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

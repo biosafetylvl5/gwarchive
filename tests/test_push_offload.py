@@ -2317,3 +2317,25 @@ def test_rclone_is_told_not_to_print_progress(monkeypatch: pytest.MonkeyPatch) -
     external.run_rclone(["lsd", "nas:"])
 
     assert seen == [["rclone", "--progress=false", "lsd", "nas:"]]
+
+
+def test_git_output_that_is_not_utf8_does_not_crash_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A config value holding a byte that is not UTF-8.
+
+    _run_bounded decoded git's output strictly, so UnicodeDecodeError came out
+    of communicate() and every command that discovered repositories crashed
+    rather than reading the rest of the config.
+    """
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    with (repo / ".git" / "config").open("ab") as handle:
+        handle.write(b"[user]\n\tname = caf\xff\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+    proc = external.run_git(["config", "--list"], cwd=repo)
+
+    assert proc.returncode == 0
+    assert "user.name=caf" in proc.stdout
