@@ -629,3 +629,19 @@ def test_renaming_a_subfolder_keeps_its_own_number(archive: Path) -> None:
     assert (folder / "P0001.01 Meeting notes").is_dir()
     run("mksub", "P1", "Second", "--path", archive)
     assert (folder / "P0001.02 Second").is_dir()
+
+
+def test_a_copy_cannot_reuse_the_prefix_its_source_still_holds(archive: Path) -> None:
+    """A copy leaves the source where it is, so the number is not free.
+
+    `cp P1 Project/P0001 Copy` made a second P0001 and the source dropped out
+    of every lookup: the guard had skipped the source as "the folder being
+    moved", which is only true of mv.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    target = archive / "Project" / "P0001 Copy"
+    result = run("cp", "P1", target, "--path", archive)
+    assert result.exit_code == 1
+    assert "already taken" in result.stderr
+    assert not target.exists()
+    assert (archive / "Project" / "P0001 Alpha").is_dir()

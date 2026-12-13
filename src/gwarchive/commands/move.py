@@ -199,7 +199,9 @@ def cp(
     check_not_nested(source_path, target)
     # The copy's own source, so the guard can tell a folder from a file: a file
     # carries no prefix into allocation and must never be refused for its name.
-    check_prefix_available(target, base_path, source_path)
+    # moving=False: the copy leaves the source where it is, so its number stays
+    # taken and a target reusing it is the clash this refuses.
+    check_prefix_available(target, base_path, source_path, moving=False)
 
     verb = "link" if link else "copy"
     if dry_run:

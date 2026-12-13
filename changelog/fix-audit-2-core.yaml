@@ -39,7 +39,11 @@ bug fix:
 
       The refusal now needs a source that is a directory and a target inside the
       archive. Nesting a folder deeper than a category there is still refused,
-      and a copy is judged by the entry it copies.
+      and a copy is judged by the entry it copies -- but not excused by it:
+      `cp P1 Project/P0001 Copy` made a second P0001 beside the source, which
+      then dropped out of `find`, `cd` and allocation. A move takes the number
+      with it, so only a move may skip its source; a copy leaves it in place,
+      where it still holds the prefix.
 
     files:
       added: []

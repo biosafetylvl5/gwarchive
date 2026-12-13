@@ -260,8 +260,12 @@ def check_no_overwrite(
     raise die(f"Destination already exists: {display(target, base_path)}", fix=fix)
 
 
-def check_prefix_available(target: Path, base_path: Path, source_path: Path) -> None:
+def check_prefix_available(target: Path, base_path: Path, source_path: Path, *, moving: bool = True) -> None:
     """Refuse a move or copy that would produce two folders with one prefix.
+
+    ``moving`` is what the source does: a move takes the prefix with it, so the
+    source is skipped as the folder being moved; a copy leaves it in place, so
+    the source still holds the number and a target reusing it is a clash.
 
     Also refuses burying a prefixed FOLDER inside another folder: prefixes are
     resolved only at a category's own level, so a nested one is both unfindable
@@ -296,7 +300,7 @@ def check_prefix_available(target: Path, base_path: Path, source_path: Path) -> 
 
     source_resolved = source_path.resolve()
     for existing in find_folders_by_prefix(prefix, base_path):
-        if existing.resolve() == source_resolved:
+        if moving and existing.resolve() == source_resolved:
             continue
         raise die(
             f"{prefix} is already taken by {display(existing, base_path)}\n"
