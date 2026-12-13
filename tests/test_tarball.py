@@ -268,6 +268,56 @@ def test_extraction_unlinks_a_hard_linked_target_before_writing(tmp_path: Path) 
     assert (dest / "notes.txt").read_text() == "from the archive\n"
 
 
+def _one_member_archive_cut_in_half(tmp_path: Path) -> Path:
+    """An object whose stream stops in the middle of its only member's data."""
+    payload = bytes(range(256)) * 800
+    obj = tmp_path / "full.tar.gz"
+    with tarfile.open(obj, "w:gz") as tar:
+        info = tarfile.TarInfo("big.bin")
+        info.size = len(payload)
+        tar.addfile(info, io.BytesIO(payload))
+    data = obj.read_bytes()
+    cut = tmp_path / "cut.tar.gz"
+    cut.write_bytes(data[: len(data) // 2])
+    return cut
+
+
+def test_a_truncated_archive_is_a_message_not_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """tarfile.ReadError is not an OSError, so a cut object escaped offload's
+    verification read as a traceback -- from the one pass that exists to prove
+    the archive before the originals go.
+    """
+    cut = _one_member_archive_cut_in_half(tmp_path)
+
+    with pytest.raises(typer.Exit):
+        tarball.verify_archive(cut, "tar.gz", 1)
+
+    err = capsys.readouterr().err
+    assert "cut.tar.gz is truncated or corrupt" in err
+    assert "nothing local has been deleted" in err
+
+
+def test_a_truncated_archive_leaves_no_half_written_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A pull from a cut object died with a traceback and left the member it
+    was writing behind, at whatever length the stream reached.
+    """
+    cut = _one_member_archive_cut_in_half(tmp_path)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+
+    with pytest.raises(typer.Exit):
+        tarball.extract_archive(cut, dest, "tar.gz")
+
+    err = capsys.readouterr().err
+    assert "cut.tar.gz is truncated or corrupt" in err
+    assert "--version" in err
+    assert list(dest.iterdir()) == []
+
+
 def test_unsupported_members_flags_symlinks_and_skips_reserved(tmp_path: Path) -> None:
     """Finding H2: a symlink has no regular-file content for tar to carry, so
     it must be flagged before packing -- but a symlink inside the reserved

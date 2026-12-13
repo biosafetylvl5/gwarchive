@@ -285,9 +285,17 @@ def verify_archive(path: Path, codec: str, expected_members: int) -> None:
     and skips the pass.
     """
     found = 0
-    with _tar_stream(path, codec, write=False) as archive:
-        for _ in archive:
-            found += 1
+    try:
+        with _tar_stream(path, codec, write=False) as archive:
+            for _ in archive:
+                found += 1
+    except (tarfile.TarError, EOFError) as exc:
+        # A cut stream is tarfile's ReadError; gzip's own truncation signal is
+        # EOFError. Neither is an OSError, so both escaped as a traceback.
+        raise die(
+            f"{path.name} is truncated or corrupt: {exc}",
+            fix="Retry the offload -- nothing local has been deleted.",
+        ) from exc
     if found != expected_members:
         raise die(
             f"{path.name} holds {found} member(s), expected {expected_members}.",
@@ -332,47 +340,62 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
     """
     written = 0
     refused = 0
+    # The member whose bytes are on disk right now, if any: a cut stream stops
+    # mid-write, and what it leaves is a prefix of the file, not the file.
+    partial: Path | None = None
     folder_arg = shlex.quote(str(folder))
-    with _tar_stream(path, codec, write=False) as archive:
-        for info in archive:
-            if not _vet_member(info, folder):
-                refused += 1
-                continue
-            target = folder / info.name
-            try:
-                if info.isdir() and os.path.lexists(target) and not target.is_dir():
-                    # 3.11.0-3.11.3's directory creation swallowed FileExistsError
-                    # and fell through to applying the mode and timestamp, so both
-                    # landed on whatever file stood where the directory goes.
-                    raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), info.name)
-                # Unlinked, not truncated in place: resolve() cannot see a hard link, and tarfile's 'wb'
-                # would rewrite the shared inode, changing a file outside the folder.
-                if info.isfile() and os.path.lexists(target) and not target.is_dir():
-                    target.unlink()
-                if hasattr(tarfile, "data_filter"):
-                    archive.extract(info, path=str(folder), filter="data")
-                else:  # Python 3.11.0 to 3.11.3, before filter="data" landed
-                    # Clamp modes the way CPython's tarfile.data_filter
-                    # (_get_filtered_attrs) does: no high bits, no group/other
-                    # write, owner rw, and a plain default mode for directories.
-                    safe = copy.copy(info)
-                    if info.isdir():
-                        safe.mode = 0o755
-                    else:
-                        mode = info.mode & 0o755
-                        if not mode & 0o100:
-                            mode &= ~0o111
-                        safe.mode = mode | 0o600
-                    archive.extract(safe, path=str(folder))
-            except OSError as exc:
-                # A read-only file, a directory where the member is a file, or a
-                # full disk. Whoever called this has not touched the tombstone
-                # yet, so the recorded copy is still there to retry from.
-                raise die(
-                    f"Could not unpack {info.name} into {folder.name}: {exc.strerror or exc}",
-                    fix=f"chmod -R u+w {folder_arg}   # then retry; the remote copy is untouched",
-                ) from exc
-            written += 1
+    try:
+        with _tar_stream(path, codec, write=False) as archive:
+            for info in archive:
+                if not _vet_member(info, folder):
+                    refused += 1
+                    continue
+                target = folder / info.name
+                try:
+                    if info.isdir() and os.path.lexists(target) and not target.is_dir():
+                        # 3.11.0-3.11.3's directory creation swallowed FileExistsError
+                        # and fell through to applying the mode and timestamp, so both
+                        # landed on whatever file stood where the directory goes.
+                        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), info.name)
+                    # Unlinked, not truncated in place: resolve() cannot see a hard link, and
+                    # tarfile's 'wb' would rewrite the shared inode, changing a file outside the
+                    # folder.
+                    if info.isfile() and os.path.lexists(target) and not target.is_dir():
+                        target.unlink()
+                    partial = target if info.isfile() else None
+                    if hasattr(tarfile, "data_filter"):
+                        archive.extract(info, path=str(folder), filter="data")
+                    else:  # Python 3.11.0 to 3.11.3, before filter="data" landed
+                        # Clamp modes the way CPython's tarfile.data_filter
+                        # (_get_filtered_attrs) does: no high bits, no group/other
+                        # write, owner rw, and a plain default mode for directories.
+                        safe = copy.copy(info)
+                        if info.isdir():
+                            safe.mode = 0o755
+                        else:
+                            mode = info.mode & 0o755
+                            if not mode & 0o100:
+                                mode &= ~0o111
+                            safe.mode = mode | 0o600
+                        archive.extract(safe, path=str(folder))
+                except OSError as exc:
+                    # A read-only file, a directory where the member is a file, or a
+                    # full disk. Whoever called this has not touched the tombstone
+                    # yet, so the recorded copy is still there to retry from.
+                    raise die(
+                        f"Could not unpack {info.name} into {folder.name}: {exc.strerror or exc}",
+                        fix=f"chmod -R u+w {folder_arg}   # then retry; the remote copy is untouched",
+                    ) from exc
+                partial = None
+                written += 1
+    except (tarfile.TarError, EOFError) as exc:
+        if partial is not None:
+            with contextlib.suppress(OSError):
+                partial.unlink()
+        raise die(
+            f"{path.name} is truncated or corrupt: {exc}",
+            fix="--version N restores an older recorded copy   # the remote copy is untouched",
+        ) from exc
     if refused:
         noun = "member" if refused == 1 else "members"
         warn(f"Skipped {refused} unsafe or reserved {noun} in {path.name}")

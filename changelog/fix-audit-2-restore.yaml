@@ -28,3 +28,28 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a truncated archive crashed verification and left a half-written file behind"
+    description: |
+      `tarfile` reports a cut stream as `ReadError`, which is not an
+      `OSError`, so both the read-back that `offload` runs before it deletes
+      anything and the extraction a `pull` performs let it escape: a
+      traceback instead of a message, and for the extraction the member it
+      was writing left on disk at whatever length the stream reached.
+
+      Both reads now report "<object> is truncated or corrupt: <reason>" with
+      the existing hints -- the offload has deleted nothing, and an older
+      recorded version is still on the remote. Extraction also removes the
+      partial member rather than leave a prefix of a file that looks whole.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
