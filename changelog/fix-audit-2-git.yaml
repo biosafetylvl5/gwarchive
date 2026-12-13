@@ -71,3 +71,28 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a failed git status is reported, not read as a clean worktree"
+    description: |
+      `_status` looked only at `git status`'s stdout. A repository that set
+      `filter.<driver>.required=true` for a driver `untrusted_overrides` had
+      blanked made status exit 128 with nothing on stdout, so the worktree read
+      as clean: `--wip` silently left the changes behind and the push claimed
+      success.
+
+      A nonzero status now sets the repository's error, with what git said.
+      The overrides also pass `filter.<driver>.required=false` for each driver
+      they disarm, so the repository cannot use its own required flag to
+      silence status in the first place.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

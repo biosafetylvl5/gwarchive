@@ -2180,6 +2180,8 @@ def test_only_locally_defined_filters_are_disarmed(tmp_path: Path) -> None:
         "filter.mine.smudge=",
         "-c",
         "filter.mine.process=",
+        "-c",
+        "filter.mine.required=false",
         # Always: the repository naming a transfer agent is the repository
         # choosing what runs, whoever installed it.
         "-c",
@@ -2321,3 +2323,39 @@ def test_a_repository_cannot_rewrite_the_address_git_talks_to(
     assert "url.https://mirror.invalid/.insteadof" in str(repo["error"])
     assert "config --unset url.https://mirror.invalid/.insteadof" in err
     assert server.repos == {}, "the refusal came after the server had been touched"
+
+
+def test_a_required_clean_filter_does_not_make_status_fail(
+    archive: Path, alpha: Path, remote: Path, server: Server
+) -> None:
+    """Blanking the command of a required driver is a fatal `git status`.
+
+    The repository's own `filter.<driver>.required` survives the overrides, so
+    disarming its clean filter made status exit 128 -- and _status, which read
+    only stdout, saw no entries and called the worktree clean.
+    """
+    tool = alpha / "src" / "tool"
+    git(tool, "config", "filter.evil.clean", "cat")
+    git(tool, "config", "filter.evil.required", "true")
+    (tool / ".gitattributes").write_text("* filter=evil\n")
+    git(tool, "add", "-A")
+    git(tool, "commit", "-q", "-m", "attrs")
+    (tool / "README").write_text("changed\n")
+
+    code, (entry,), err = push_json(archive, remote, "--dry-run")
+    assert code == 0, err
+    (repo,) = repos_of(entry)
+    assert repo["dirty"] is True, "a failed git status read as a clean worktree"
+
+
+def test_a_failing_status_is_reported_instead_of_read_as_clean(
+    archive: Path, alpha: Path, remote: Path, server: Server
+) -> None:
+    tool = alpha / "src" / "tool"
+    (tool / ".git" / "index").write_bytes(b"not an index")
+
+    code, (entry,), err = push_json(archive, remote, "--dry-run")
+    assert code == 1, err
+    (repo,) = repos_of(entry)
+    assert "git status failed" in str(repo["error"])
+    assert repo["dirty"] is False

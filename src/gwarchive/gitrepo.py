@@ -263,6 +263,10 @@ def untrusted_overrides(repo: Repo) -> list[str]:
     for driver in sorted(drivers):
         for kind in ("clean", "smudge", "process"):
             out += ["-c", f"filter.{driver}.{kind}="]
+        # A driver the repository marked required and whose command is blanked
+        # makes `git status` exit 128 -- so the repository can silence status,
+        # which then reads as a clean worktree.
+        out += ["-c", f"filter.{driver}.required=false"]
     # `lfs.customtransfer.<name>.path` is another program: git-lfs runs it
     # during `lfs push` when `lfs.standalonetransferagent` names it, which the
     # repository sets in the same file. The agent selector is reset always,
@@ -652,6 +656,11 @@ def _status(repo: Repo) -> None:
         "--untracked-files=all",
         "--ignore-submodules=dirty",
     )
+    # A nonzero status is no status: an empty stdout there would read as a
+    # clean worktree, and --wip would silently leave the changes behind.
+    if proc.returncode != 0:
+        repo.error = f"git status failed:\n{external.tail(proc, 'git')}"
+        return
     entries = proc.stdout.split("\0")
     i = 0
     while i < len(entries):
