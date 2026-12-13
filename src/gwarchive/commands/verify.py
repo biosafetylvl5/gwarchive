@@ -63,6 +63,7 @@ from gwarchive.paths import (
     display,
     ensure_directory,
     iter_archive_folders,
+    same_entry,
 )
 from gwarchive.tarball import (
     ARCHIVE_FORMATS,
@@ -168,22 +169,6 @@ def collect_structure_issues(base_path: Path) -> Iterator[Issue]:
             )
 
 
-def _same_entry(a: Path, b: Path) -> bool:
-    """True when ``a`` and ``b`` name the same directory, by inode.
-
-    Not a casefold comparison: on a case-sensitive filesystem ``project`` and
-    ``Project`` really are two different directories and must stay two
-    findings. On a case-insensitive one, a category or BACKUP renamed in
-    place (only its casing changed, same inode) resolves ``b`` right back to
-    ``a`` through the filesystem's own case-insensitive lookup -- no casefold
-    needed, and nothing to get wrong by duplicating that logic here.
-    """
-    try:
-        return os.path.samefile(a, b)
-    except OSError:
-        return False
-
-
 def collect_root_issues(base_path: Path) -> Iterator[Issue]:
     """Unrecognized entries at the archive root; the path rides on ``target``.
 
@@ -212,7 +197,7 @@ def collect_root_issues(base_path: Path) -> Iterator[Issue]:
             continue  # a broken symlink or a FIFO: skipped before, skipped now
         if item.name in (allowed_dirs if is_dir else allowed_files):
             continue
-        if is_dir and any(_same_entry(item, allowed) for allowed in allowed_paths):
+        if is_dir and any(same_entry(item, allowed) for allowed in allowed_paths):
             continue
         yield Issue(
             "Root contents",

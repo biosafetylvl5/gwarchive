@@ -19,7 +19,6 @@ from gwarchive.destination import (
     check_no_overwrite,
     check_not_nested,
     check_prefix_available,
-    is_same_entry,
     locate_source,
     resolve_destination,
     run_fs,
@@ -47,6 +46,7 @@ from gwarchive.paths import (
     display,
     ensure_directory,
     resolve_prefix,
+    same_entry,
     transfer_message,
 )
 from gwarchive.tombstone import is_offloaded
@@ -77,7 +77,7 @@ def _relocate(
     ``fix`` and the verbs come from the call site because the escape route and
     the wording differ per command; ``op`` only labels a filesystem failure.
     """
-    same = is_same_entry(source, target)
+    same = same_entry(source, target)
 
     if dry_run:
         if not same:
@@ -205,7 +205,7 @@ def cp(
 
     verb = "link" if link else "copy"
     if dry_run:
-        if is_same_entry(source_path, target):
+        if same_entry(source_path, target):
             warn(f"{display(target, base_path)} is {source_path.name} -- the real run would refuse this")
             return
         if not link and source_path.is_dir() and is_offloaded(source_path):

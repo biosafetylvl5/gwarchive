@@ -36,6 +36,7 @@ from gwarchive.paths import (
     find_folders_by_prefix,
     rel,
     resolve_prefix,
+    same_entry,
 )
 
 
@@ -211,21 +212,6 @@ def check_not_nested(source_path: Path, target: Path) -> None:
         raise die(f"{target} is an ancestor of {source_path.name} -- refusing to delete it")
 
 
-def is_same_entry(source_path: Path, target: Path) -> bool:
-    """True when source and target name the same filesystem entry.
-
-    By inode, not string: a case-only or Unicode-normalisation-only rename on
-    a volume that folds them compares unequal as text, which is what made
-    --force rmtree the very directory a rename was trying to produce.
-    """
-    if not destination_taken(target):
-        return False
-    try:
-        return os.path.samefile(source_path, target)
-    except OSError:
-        return False
-
-
 def destination_taken(target: Path) -> bool:
     """True when something is already at the destination, symlinks included."""
     return target.exists() or target.is_symlink()
@@ -248,7 +234,7 @@ def check_no_overwrite(
     """
     if not destination_taken(target):
         return
-    if is_same_entry(source_path, target):
+    if same_entry(source_path, target):
         raise die(f"{display(target, base_path)} is {source_path.name} -- nothing to copy onto itself.")
     if force:
         warn(f"Overwriting: {display(target, base_path)}")

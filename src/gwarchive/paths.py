@@ -182,6 +182,20 @@ def allocate_subnumber(parent_folder: Path, parent_prefix: str) -> int:
     return max_num + 1
 
 
+def same_entry(a: Path, b: Path) -> bool:
+    """True when ``a`` and ``b`` name the same filesystem entry, by inode.
+
+    Not a string comparison: a case-only or Unicode-normalisation-only
+    difference compares unequal as text on a volume that folds them, and a
+    missing path raises rather than answering, so there is no existence test
+    to add before this.
+    """
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def yield_prefix(own: Path, rivals: Iterable[Path]) -> bool:
     """Hand ``own``'s number back when another folder already carries it.
 
