@@ -2411,3 +2411,46 @@ def test_lfs_used_does_not_read_through_a_special_gitattributes(tmp_path: Path) 
     reader.start()
     reader.join(10)
     assert result == [False], "reading .gitattributes blocked on something that is not a file"
+
+
+def test_a_plain_directory_is_not_read_as_a_copy_of_the_repository(
+    archive: Path, remote: Path, server: Server
+) -> None:
+    """`_read_config` walks up, so a plain `app/` reported the enclosing repo.
+
+    A repository the server records at `app` -- since moved to the folder root
+    -- was refused as "this looks like a copy" of itself, because the config
+    read in the unrelated plain directory found the folder's own `.git/config`.
+    """
+    assert run("create", "P", "Beta", "--path", archive).exit_code == 0
+    folder = archive / "Project" / "P0001 Beta"
+    make_repo(folder)
+    code, _, err = push_json(archive, remote)
+    assert code == 0, err
+    server.repos["p0001"]["description"] = "gwarchive: P0001 Beta / app"
+    (folder / "app").mkdir()
+    (folder / "app" / "README").write_text("left behind\n")
+
+    code, (entry,), err = push_json(archive, remote)
+    assert code == 0, err
+    assert "looks like a copy" not in err
+    assert repos_of(entry)[0]["error"] is None
+
+
+def test_a_real_copy_is_still_refused(archive: Path, remote: Path, server: Server) -> None:
+    """The `.git` requirement above must not disarm the check it guards."""
+    assert run("create", "P", "Beta", "--path", archive).exit_code == 0
+    folder = archive / "Project" / "P0001 Beta"
+    make_repo(folder)
+    assert push_json(archive, remote)[0] == 0
+    server.repos["p0001"]["description"] = "gwarchive: P0001 Beta / app"
+    (folder / "app").mkdir()
+    git(folder / "app", "init", "-q", "-b", "main")
+    git(folder / "app", "config", "gwarchive.git.repo", "lab/p0001")
+    # Skipped, so the stored name is not a collision in this run: what is
+    # under test is what `_read_config` in it reports.
+    git(folder / "app", "config", "gwarchive.git.skip", "true")
+
+    code, (entry,), err = push_json(archive, remote)
+    assert code == 1, err
+    assert "looks like a copy" in err

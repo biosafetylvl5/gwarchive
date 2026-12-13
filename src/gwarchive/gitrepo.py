@@ -541,7 +541,10 @@ def check_server(repo: Repo, fg: FolderGit, forge_: Forge) -> bool:
         other = fg.folder / recorded
         if (
             repo.stored
-            and other.is_dir()
+            # `git config` walks up: reading it in a plain directory reports
+            # the enclosing repository's config, which would make any
+            # leftover directory of that name look like a copy.
+            and (other / ".git").exists()
             and _read_config(other)[0].get("gwarchive.git.repo", [""])[-1].endswith(f"/{repo.repo}")
         ):
             repo.error = (

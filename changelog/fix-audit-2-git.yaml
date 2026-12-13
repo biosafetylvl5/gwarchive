@@ -138,3 +138,27 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a leftover plain directory no longer makes a repository look like a copy"
+    description: |
+      The copy check read `git config` in the directory the server recorded the
+      repository at. `git config` walks up, so when that path was a plain
+      directory -- an `app/` left behind when the repository moved to the folder
+      root -- the answer came from the enclosing repository's own
+      `.git/config`: it held the very stored name being looked for, and the push
+      was refused as "this looks like a copy" of itself.
+
+      The check now requires a `.git` in that directory, which is what a real
+      copy (a `cp -r`) always has.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
