@@ -183,27 +183,30 @@ def allocate_subnumber(parent_folder: Path, parent_prefix: str) -> int:
 
 
 def yield_prefix(own: Path, rivals: Iterable[Path]) -> bool:
-    """Hand ``own``'s number back when a folder created concurrently sorts earlier.
+    """Hand ``own``'s number back when another folder already carries it.
 
     Two shells scanning the tree in the same instant see the same next number
     and create different names with it -- neither mkdir notices, so both would
-    hold a prefix that is meant to be unique and permanent. The folder whose
-    name sorts later is the one that loses: it removes its own still-empty
-    folder and the caller allocates again, so exactly one side keeps the
-    number and the retry cannot ping-pong. Names are unique, so there is always
-    a clear loser.
+    hold a prefix that is meant to be unique and permanent. ANY rival with the
+    same number is a clash, whichever name sorts first: comparing the names let
+    the earlier one keep the number even though the later one was already on
+    disk, and both folders stayed.
+
+    The loser removes its own still-empty folder and the caller allocates
+    again. When both sides see each other both hand the number back, so the
+    caller sleeps before retrying rather than racing in lockstep.
 
     ``rivals`` are the folders carrying the same number. Returns True when the
     caller should allocate again. Raises when the folder is no longer empty,
     because something already wrote into it: it is kept and reported.
     """
-    earlier = [other for other in rivals if other != own and other.name < own.name]
-    if not earlier:
+    clash = [other for other in rivals if other != own]
+    if not clash:
         return False
     try:
         os.rmdir(own)
     except OSError as exc:
-        raise die(f"Prefix clash between {own} and {earlier[0]}; kept {own}, which is not empty") from exc
+        raise die(f"Prefix clash between {own} and {clash[0]}; kept {own}, which is not empty") from exc
     return True
 
 

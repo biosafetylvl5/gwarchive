@@ -3,6 +3,8 @@
 None of these takes --dry-run. They allocate by scanning the tree rather than
 from a counter, so a dry run would report a prediction, not a reservation."""
 
+import random
+import time
 from typing import Annotated
 
 import typer
@@ -44,6 +46,10 @@ from gwarchive.paths import (
 # A create or mksub that loses its number to a folder made concurrently
 # allocates again; each round gives up at most one number, so a handful settles.
 MAX_PREFIX_RETRIES = 5
+# Two shells that both found a rival both hand the number back, so a retry at
+# the same instant recreates the same pair. A few tens of milliseconds apart is
+# enough for one of them to see a settled tree and keep the number.
+MAX_RACE_JITTER = 0.05
 
 
 @app.command()
@@ -99,6 +105,7 @@ def create(
             break
         if not yield_prefix(new_folder_path, find_folders_by_prefix(prefix, base_path)):
             break
+        time.sleep(random.uniform(0, MAX_RACE_JITTER))
     else:
         raise die(f"Lost the number race for {name} {MAX_PREFIX_RETRIES} times; try again")
 
@@ -134,6 +141,7 @@ def mksub(
         ]
         if not yield_prefix(new_subfolder_path, rivals):
             break
+        time.sleep(random.uniform(0, MAX_RACE_JITTER))
     else:
         raise die(f"Lost the number race for {name} {MAX_PREFIX_RETRIES} times; try again")
 

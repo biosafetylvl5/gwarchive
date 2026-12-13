@@ -125,10 +125,12 @@ def test_a_newline_name_can_no_longer_reissue_a_prefix(archive: Path) -> None:
 @pytest.mark.parametrize(
     ("name", "rival", "expected"),
     [
-        # Alpha sorts first and keeps P0001; the concurrent folder is untouched.
-        ("Alpha", "Zed", ["P0001 Alpha", "P0001 Zed"]),
-        # Zed sorts later, so it gives P0001 back and lands on P0002 -- with no
-        # empty P0001 Zed left behind.
+        # Zed already holds P0001 when Alpha arrives, so Alpha gives it back.
+        # Sorting first bought nothing: comparing the two names let both keep
+        # P0001, which is the duplicate prefix this guards against.
+        ("Alpha", "Zed", ["P0001 Zed", "P0002 Alpha"]),
+        # The mirror: Zed arrives second and lands on P0002. No empty P0001 Zed
+        # is left behind, and no P0001 is shared.
         ("Zed", "Alpha", ["P0001 Alpha", "P0002 Zed"]),
     ],
 )
@@ -136,7 +138,8 @@ def test_a_concurrent_create_cannot_leave_two_folders_on_one_number(
     archive: Path, monkeypatch: pytest.MonkeyPatch, name: str, rival: str, expected: list[str]
 ) -> None:
     """Two shells allocated P0001 at the same instant and both creations won,
-    because the names differed. One side now gives the number back.
+    because the names differed. Whichever side sees the rival now gives the
+    number back.
     """
     allocate = structure.allocate_number
     raced = [False]

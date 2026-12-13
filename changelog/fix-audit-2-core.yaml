@@ -1,0 +1,29 @@
+bug fix:
+  - title: "two shells creating a folder at the same instant could still keep the same number"
+    description: |
+      The clash guard only made a folder give its number back when the rival's
+      name sorted EARLIER, so the outcome depended on which check ran first. A
+      shell naming `P0001 Alpha` that looked before `P0001 Zed` existed saw no
+      rival at all and kept P0001; Zed, whose name sorts later, still held it
+      -- two folders on one prefix, which is meant to be unique and permanent,
+      and `cd P1` refused the pair as ambiguous. The test recorded that
+      duplicate as the correct result.
+
+      Any rival with the same number is now a clash, whichever name sorts
+      first. Two shells that both see each other both hand the number back, so
+      the retry sleeps for a random few tens of milliseconds instead of
+      retrying in lockstep; the five-round bound is unchanged.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/paths.py
+        - src/gwarchive/commands/structure.py
+        - tests/test_structure_cmds.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
