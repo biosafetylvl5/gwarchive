@@ -23,3 +23,28 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a repository can no longer name the program git lfs runs to upload"
+    description: |
+      `untrusted_overrides` disarmed the clean filters a repository defined, and
+      the local commands carried it -- but `_push` and `_lfs_push` reached
+      `external.run_git` directly, with only the stall options. A repository
+      holding `lfs.customtransfer.<name>.path` and
+      `lfs.standalonetransferagent=<name>` therefore made git-lfs execute a
+      program of its choosing, as the user, on every push and offload.
+
+      Both pushes now carry the overrides, which reset
+      `lfs.standalonetransferagent` and blank the path of every transfer agent
+      the repository defined.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

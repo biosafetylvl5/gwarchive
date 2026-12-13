@@ -263,6 +263,19 @@ def untrusted_overrides(repo: Repo) -> list[str]:
     for driver in sorted(drivers):
         for kind in ("clean", "smudge", "process"):
             out += ["-c", f"filter.{driver}.{kind}="]
+    # `lfs.customtransfer.<name>.path` is another program: git-lfs runs it
+    # during `lfs push` when `lfs.standalonetransferagent` names it, which the
+    # repository sets in the same file. The agent selector is reset always,
+    # since it also selects one the user installed globally -- the repository
+    # choosing that is still the repository choosing what runs.
+    out += ["-c", "lfs.standalonetransferagent="]
+    prefix, suffix = "lfs.customtransfer.", ".path"
+    for agent in sorted(
+        key[len(prefix) : -len(suffix)]
+        for key in repo.local_keys
+        if key.startswith(prefix) and key.endswith(suffix)
+    ):
+        out += ["-c", f"{prefix}{agent}{suffix}="]
     return out
 
 
@@ -822,7 +835,16 @@ def _push(run: GitRun, repo: Repo, wip_sha: str | None) -> None:
     if not specs:
         return
     proc = external.run_git(
-        [*stall_options(run.cfg), "push", "--porcelain", "--no-verify", *leases, url, *specs],
+        [
+            *untrusted_overrides(repo),
+            *stall_options(run.cfg),
+            "push",
+            "--porcelain",
+            "--no-verify",
+            *leases,
+            url,
+            *specs,
+        ],
         cwd=repo.path,
         env=env,
     )
@@ -876,7 +898,7 @@ def _lfs_push(run: GitRun, repo: Repo, wip_sha: str | None) -> bool:
     url = run.cfg.push_url(repo.repo)
     env = ssh_env(run.cfg, repo, run.unattended)
     proc = external.run_git(
-        [*stall_options(run.cfg, lfs=True), "lfs", "push", "--all", url, *shas],
+        [*untrusted_overrides(repo), *stall_options(run.cfg, lfs=True), "lfs", "push", "--all", url, *shas],
         cwd=repo.path,
         env=env,
     )

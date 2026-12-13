@@ -707,6 +707,47 @@ def test_lfs_push_with_nothing_to_send_makes_no_lfs_call(
     assert calls == []
 
 
+def test_the_pushes_disarm_the_repository_lfs_transfer_agent(
+    archive: Path, alpha: Path, server: Server, remote: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`lfs.customtransfer.<n>.path` is a program the repository chose.
+
+    `lfs.standalonetransferagent` names it, and git-lfs runs it as the user
+    during `lfs push` -- which `_push` and `_lfs_push` reached git for directly,
+    without the overrides the local commands carry.
+    """
+    from gwarchive import gitrepo
+
+    tool = alpha / "src" / "tool"
+    assert push_json(archive, remote)[0] == 0
+    (tool / ".git" / "lfs" / "objects").mkdir(parents=True)
+    commit(tool, "big")
+    git(tool, "config", "lfs.standalonetransferagent", "evil")
+    git(tool, "config", "lfs.customtransfer.evil.path", "/bin/sh")
+    real = external.run_git
+    sent: list[list[str]] = []
+
+    def record(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if "push" in args:
+            sent.append(list(args))
+        return real(args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(external, "run_git", record)
+    code, _, err = push_json(archive, remote)
+    assert code == 0, err
+    assert len(sent) == 2, sent  # lfs push, then the refs
+    for args in sent:
+        flat = " ".join(args)
+        assert "-c lfs.standalonetransferagent=" in flat, args
+        assert "-c lfs.customtransfer.evil.path=" in flat, args
+    # And the options win over the repository's own config, which still has it.
+    assert git(tool, "config", "lfs.standalonetransferagent") == "evil"
+    prefix = sent[0][: sent[0].index("lfs")]
+    effective = external.run_git([*prefix, "config", "--get", "lfs.standalonetransferagent"], cwd=tool)
+    assert effective.stdout.strip() == "", effective.stdout
+    assert gitrepo is not None
+
+
 def test_a_run_wide_failure_keeps_the_previous_git_record(
     archive: Path, alpha: Path, server: Server, remote: Path
 ) -> None:
@@ -2139,10 +2180,14 @@ def test_only_locally_defined_filters_are_disarmed(tmp_path: Path) -> None:
         "filter.mine.smudge=",
         "-c",
         "filter.mine.process=",
+        # Always: the repository naming a transfer agent is the repository
+        # choosing what runs, whoever installed it.
+        "-c",
+        "lfs.standalonetransferagent=",
     ]
 
     outsider = gitrepo.Repo(path, "r", path / ".git", False, config=config, local_keys=set())
-    assert gitrepo.untrusted_overrides(outsider) == []
+    assert gitrepo.untrusted_overrides(outsider) == ["-c", "lfs.standalonetransferagent="]
 
 
 def test_a_repository_cannot_choose_the_ssh_binary(tmp_path: Path) -> None:
