@@ -73,3 +73,26 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a version restore died on a live folder it was going to skip"
+    description: |
+      `restore P --version 2` refuses a folder with no recorded archive, so
+      that `--no-compress --version 3` cannot quietly do a plain mirror copy
+      instead. The refusal ran before the decision to skip a live folder, so
+      a category restore in which one folder was parked and another was live
+      died on the live one -- which that run would never have fetched.
+
+      The skip is decided first and the refusal only applies to a folder the
+      run is actually going to fetch.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/download.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

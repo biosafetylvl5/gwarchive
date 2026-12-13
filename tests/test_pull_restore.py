@@ -232,3 +232,32 @@ def test_pull_reports_a_member_it_cannot_unpack(
     assert "chmod -R u+w" not in result.stderr
     assert "remote copy is untouched" in result.stderr
     assert isinstance(result.exception, SystemExit)
+
+
+def test_restore_with_a_version_skips_a_live_folder_that_has_no_archive(
+    archive: Path,
+    tmp_path: Path,
+    sample: Path,
+    rclone_local: list[list[str]],
+    stamps: Callable[[Sequence[str]], None],
+    gzip_codec: None,
+) -> None:
+    """The missing-archive refusal ran before the not-offloaded skip, so a
+    category restore naming a version died on a live folder it would never
+    have fetched.
+    """
+    stamps(["20260101-000001", "20260101-000002", "20260101-000003"])
+    remote = tmp_path / "remote"
+    assert run("push", "P1", "--remote", remote, "--keep", 0, "--path", archive).exit_code == 0
+    (sample / "notes.txt").write_text("second push\n")
+    assert run("push", "P1", "--remote", remote, "--keep", 0, "--path", archive).exit_code == 0
+    run("create", "P", "Beta", "--path", archive)
+    (archive / "Project" / "P0002 Beta" / "b.txt").write_text("beta\n")
+    meta = tombstone.read_tombstone(sample) or {}
+    meta["offloaded_at"] = "2026-01-01T00:00:00"
+    tombstone.write_tombstone(sample, meta)
+
+    result = run("restore", "P", "--version", 2, "--dry-run", "--path", archive)
+
+    assert result.exit_code == 0
+    assert "not offloaded" in result.stdout

@@ -200,17 +200,19 @@ def fetch_folders(
         offloaded = bool(existing_meta.get("offloaded_at"))
         prev_remotes = get_recorded_remotes(existing_meta)
         arch = None if no_compress else archive_meta_of(existing_meta)
-        if version and not arch:
+        _, file_count = compute_folder_stats(folder)
+        will_skip = clear_offloaded and not offloaded and len(targets) > 1
+        if version and not arch and not will_skip:
             # Silently ignoring it meant `--no-compress --version 3` did a
-            # plain mirror copy and exited 0 reporting success.
+            # plain mirror copy and exited 0 reporting success. A folder the
+            # run is about to skip is not that: refusing it died on a live
+            # folder a category restore would never have fetched.
             shown = display(folder, base_path)
             raise die(
                 f"--version needs a recorded archive; {shown} has none.",
                 code=2,
                 fix=f"{program()} {command} {shlex.quote(folder_prefix(folder.name) or selector)}",
             )
-        _, file_count = compute_folder_stats(folder)
-        will_skip = clear_offloaded and not offloaded and len(targets) > 1
         # Chosen here, not in the fetch loop below: selecting it there meant
         # `restore P --version 3` restored every folder that had a v3 and only
         # then died on the first that did not.
