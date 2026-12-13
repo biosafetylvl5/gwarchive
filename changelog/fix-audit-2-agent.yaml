@@ -51,3 +51,26 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a symlinked ancestor let a share name something inside a folder"
+    description: |
+      A share is judged by its spelling, so `share_rw = [".../P0001
+      Alpha/data"]` is refused as a folder's contents rather than followed to
+      whatever `data` points at now. That rule could still be walked around
+      from above: with `P0001 Alpha/vendor -> <archive root>`, the text
+      `.../P0001 Alpha/vendor/Project/P0002 Beta` was matched by inode and
+      looked like a folder two components below the root, so it approved and
+      reached argv. Any lexical ancestor that names a folder now refuses the
+      share with the same message.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

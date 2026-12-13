@@ -168,6 +168,25 @@ def _folder_from_parts(parts: tuple[str, ...], base_path: Path) -> tuple[Path, s
     return category / _on_disk_name(category, parts[1]), parts[0]
 
 
+def _inside_a_folder_textually(path: Path, base_path: Path) -> bool:
+    """True when a lexical ANCESTOR of `path` names an archive folder.
+
+    `parts_below` matches by inode and stat follows symlinks, so a folder
+    holding `vendor -> <archive root>` made the share text
+    `<folder>/vendor/Project/P0002 Beta` walk up to the root and look like a
+    plain folder two components below it. Judged by its spelling -- the rule
+    the share already states -- it names something inside P0001, which is a
+    folder's CONTENTS and not a folder, and the walk is what hid that.
+    """
+    for ancestor in path.parents:
+        parts = parts_below(ancestor, base_path)
+        if parts is None:
+            return False
+        if _names_a_folder(parts):
+            return True
+    return False
+
+
 def _shared_paths(selectors: list[str] | None, base_path: Path) -> list[str]:
     """Resolve each shared folder, refusing rather than silently dropping one.
 
@@ -208,14 +227,19 @@ def _shared_paths(selectors: list[str] | None, base_path: Path) -> list[str]:
             # its spelling, the share names something inside P0001 and is
             # refused -- which is also what makes two components the whole
             # rule: anything deeper is a folder's CONTENTS, not a folder.
-            parts = parts_below(Path(os.path.abspath(candidate)), base_path)
+            lexical = Path(os.path.abspath(candidate))
+            parts = parts_below(lexical, base_path)
             if parts is None:
                 raise die(
                     f"cannot share {selector}: it is outside the archive",
                     code=2,
                     fix="shares name folders in the archive; copy what the agent needs into one",
                 )
-            if len(parts) != 2 or not _names_a_folder(parts):
+            if (
+                len(parts) != 2
+                or not _names_a_folder(parts)
+                or _inside_a_folder_textually(lexical, base_path)
+            ):
                 raise die(
                     f"cannot share {selector}: that is the archive itself, a category, or something "
                     "inside a folder, not a folder in it",

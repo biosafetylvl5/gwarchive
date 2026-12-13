@@ -1112,6 +1112,26 @@ def test_a_share_inside_a_folder_is_refused(
     assert launches == []
 
 
+def test_a_share_behind_a_symlinked_ancestor_is_refused(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """`P0001 Alpha/vendor -> <archive root>` made a share of P0002 read as a folder.
+
+    parts_below matches by inode and stat follows symlinks, so the text named
+    something three components inside P0001 while the inode walk landed on the
+    archive root: `share_rw` reached the agent's argv as a folder nobody named,
+    and the approval covered text the rule above calls a refusal.
+    """
+    run("create", "P", "Beta", "--path", archive)
+    (folder / "vendor").symlink_to(archive.resolve())
+    access(folder, f'profile = "sharing"\nshare_rw = ["{folder}/vendor/Project/P0002 Beta"]\n')
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
+    result = run("agent", "P0001", "--json", "--path", archive)
+    assert result.exit_code == 2
+    assert "not a folder in it" in result.output
+    assert launches == []
+
+
 # ---------------------------------------------------------------------------
 # Ports
 #
