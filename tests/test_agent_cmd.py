@@ -1187,6 +1187,27 @@ def test_changing_the_ports_needs_a_fresh_approval(archive: Path, folder: Path, 
     assert "approv" in result.output.lower()
 
 
+def test_a_share_behind_a_symlinked_ancestor_is_refused_whatever_the_case(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """The ancestor test compared the category by string, and APFS folds case.
+
+    `parts_below` handed back the canonical `Project` from below `vendor`, so
+    only the lowercase `project` typed at the top of the path was ever
+    different from a folder name, and the textual test never looked at it.
+    Judged by inode, the ancestor is P0001 whichever way it is spelled.
+    """
+    if not (archive / "project").is_dir():
+        pytest.skip("needs a case-insensitive filesystem")
+    run("create", "P", "Beta", "--path", archive)
+    (folder / "vendor").symlink_to(archive.resolve())
+    spelled = archive / "project" / folder.name / "vendor" / "Project" / "P0002 Beta"
+    result = run("agent", "P0001", "--profile", "sharing", "--with", str(spelled), "--path", archive)
+    assert result.exit_code == 2
+    assert "not a folder in it" in result.output
+    assert launches == []
+
+
 # ---------------------------------------------------------------------------
 # Grants
 #

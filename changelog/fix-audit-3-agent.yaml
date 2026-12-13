@@ -1,0 +1,26 @@
+bug fix:
+  - title: "a share through a symlinked ancestor was accepted when the category was spelled in another case"
+    description: |
+      A share must name one folder, and a lexical ancestor that is itself a
+      folder refuses it -- otherwise `vendor -> <archive root>` made
+      `<folder>/vendor/Project/P0002 Beta` look like a plain folder. That
+      ancestor test compared the category name as typed, so on a
+      case-insensitive filesystem `--with ".../project/P0001
+      Alpha/vendor/Project/P0002 Beta"` slipped through and granted P0002.
+
+      The test is now by inode: a real folder has no ancestor below the root
+      except its category, and one that does walked through a symlink whatever
+      its components are spelled.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

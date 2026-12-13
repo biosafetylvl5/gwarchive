@@ -168,21 +168,23 @@ def _folder_from_parts(parts: tuple[str, ...], base_path: Path) -> tuple[Path, s
     return category / _on_disk_name(category, parts[1]), parts[0]
 
 
-def _inside_a_folder_textually(path: Path, base_path: Path) -> bool:
-    """True when a lexical ANCESTOR of `path` names an archive folder.
+def _inside_a_folder(path: Path, base_path: Path) -> bool:
+    """True when a lexical ANCESTOR of `path` is a folder or is inside one.
 
     `parts_below` matches by inode and stat follows symlinks, so a folder
     holding `vendor -> <archive root>` made the share text
     `<folder>/vendor/Project/P0002 Beta` walk up to the root and look like a
-    plain folder two components below it. Judged by its spelling -- the rule
-    the share already states -- it names something inside P0001, which is a
-    folder's CONTENTS and not a folder, and the walk is what hid that.
+    plain folder two components below it. Judged by inode, a real folder has
+    no ancestor below the root except its category; one that does walked
+    through a symlink, whatever its components are spelled. Counting the
+    components rather than testing `_names_a_folder` also catches a category
+    typed in the wrong case, which the string comparison let through.
     """
     for ancestor in path.parents:
         parts = parts_below(ancestor, base_path)
         if parts is None:
             return False
-        if _names_a_folder(parts):
+        if len(parts) >= 2:
             return True
     return False
 
@@ -238,7 +240,7 @@ def _shared_paths(selectors: list[str] | None, base_path: Path) -> list[str]:
             if (
                 len(parts) != 2
                 or not _names_a_folder(parts)
-                or _inside_a_folder_textually(lexical, base_path)
+                or _inside_a_folder(lexical, base_path)
             ):
                 raise die(
                     f"cannot share {selector}: that is the archive itself, a category, or something "
