@@ -254,6 +254,19 @@ def _subsection(key: str, prefix: str) -> str:
     return key[len(prefix) : key.rindex(".")]
 
 
+def _filter_drivers(repo: Repo) -> list[str]:
+    """The clean/smudge/process filter drivers the repository itself defines."""
+    return sorted(
+        {
+            _subsection(key, "filter.")
+            for key in repo.local_keys
+            if key.startswith("filter.")
+            and key.rindex(".") > len("filter.")
+            and key.rsplit(".", 1)[-1] in ("clean", "smudge", "process")
+        }
+    )
+
+
 def untrusted_overrides(repo: Repo) -> list[str]:
     """`-c` options that disarm command-valued config the REPOSITORY set.
 
@@ -272,23 +285,10 @@ def untrusted_overrides(repo: Repo) -> list[str]:
     correctly-filtered file modified; a repository selecting that filter from
     its .gitattributes is choosing the user's command, not supplying one.
     """
-    drivers = sorted(
-        {
-            _subsection(key, "filter.")
-            for key in repo.local_keys
-            if key.startswith("filter.")
-            and key.rindex(".") > len("filter.")
-            and key.rsplit(".", 1)[-1] in ("clean", "smudge", "process")
-        }
-    )
     out: list[str] = []
-    for driver in sorted(drivers):
+    for driver in _filter_drivers(repo):
         for kind in ("clean", "smudge", "process"):
             out += ["-c", f"filter.{driver}.{kind}="]
-        # A driver the repository marked required and whose command is blanked
-        # makes `git status` exit 128 -- so the repository can silence status,
-        # which then reads as a clean worktree.
-        out += ["-c", f"filter.{driver}.required=false"]
     # `lfs.customtransfer.<name>.path` is another program: git-lfs runs it
     # during `lfs push` when `lfs.standalonetransferagent` names it, which the
     # repository sets in the same file. The agent selector is reset always,
@@ -699,8 +699,16 @@ def _status(repo: Repo) -> None:
     # worktree, which reads that submodule's own config and runs its clean
     # filters -- ones untrusted_overrides cannot see. Dirty content there is
     # never part of --wip, which records only the submodule's commit.
+    # Blanking the command of a driver the repository marked required makes
+    # `git status` exit 128, which reads as a clean worktree. Only HERE is that
+    # countered: --wip's own `add` must still fail on it, and a raw commit of
+    # the uncleaned bytes is worse than a failed run.
+    required_off = [
+        arg for driver in _filter_drivers(repo) for arg in ("-c", f"filter.{driver}.required=false")
+    ]
     proc = _git(
         repo,
+        *required_off,
         "status",
         "--porcelain=v1",
         "-z",

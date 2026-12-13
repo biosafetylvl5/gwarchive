@@ -2366,8 +2366,6 @@ def test_only_locally_defined_filters_are_disarmed(tmp_path: Path) -> None:
         "filter.mine.smudge=",
         "-c",
         "filter.mine.process=",
-        "-c",
-        "filter.mine.required=false",
         # Always: the repository naming a transfer agent is the repository
         # choosing what runs, whoever installed it.
         "-c",
@@ -2601,6 +2599,33 @@ def test_a_failing_status_is_reported_instead_of_read_as_clean(
     (repo,) = repos_of(entry)
     assert "git status failed" in str(repo["error"])
     assert repo["dirty"] is False
+
+
+def test_a_required_local_filter_still_fails_the_wip_commit(
+    archive: Path, alpha: Path, server: Server, remote: Path
+) -> None:
+    """`required=false` in the shared overrides let --wip commit the file raw.
+
+    The repository's required driver was blanked AND marked optional, so
+    `add -A` succeeded and --wip recorded the uncleaned bytes instead of
+    failing. The flag belongs on the pre-flight status alone, which cannot be
+    allowed to fail.
+    """
+    tool = alpha / "src" / "tool"
+    git(tool, "config", "filter.evil.clean", "cat")
+    git(tool, "config", "filter.evil.required", "true")
+    (tool / ".gitattributes").write_text("* filter=evil\n")
+    git(tool, "add", "-A")
+    git(tool, "commit", "-q", "-m", "attrs")
+    (tool / "README").write_text("changed\n")
+
+    code, (entry,), err = push_json(archive, remote, "--dry-run", "--wip")
+    assert code == 0, err
+    assert by_path(entry)["src/tool"]["dirty"] is True
+
+    code, _, err = push_json(archive, remote, "--wip")
+    assert code == 1, "a required filter was blanked and then ignored for the wip commit"
+    assert "could not build the --wip commit" in err
 
 
 def test_the_fetch_hint_quotes_the_url_and_the_ref(tmp_path: Path) -> None:

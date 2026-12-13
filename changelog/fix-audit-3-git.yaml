@@ -140,3 +140,27 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a required filter fails the wip commit again instead of committing raw files"
+    description: |
+      The overrides passed `filter.<driver>.required=false` for every driver
+      they blanked, which was right for the pre-flight `git status` and wrong
+      everywhere else: `--wip`'s `add -A` then accepted the driver's files
+      uncleaned and the commit recorded the raw bytes -- for Git LFS, the
+      pointer file's placeholder rather than its content -- where the unfixed
+      code had failed the run.
+
+      `required=false` now travels with the `git status` call alone; the
+      --wip commit fails with "could not build the --wip commit" as before.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
