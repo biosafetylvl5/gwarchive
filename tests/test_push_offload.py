@@ -2331,14 +2331,15 @@ def test_git_output_that_is_not_utf8_does_not_crash_discovery(
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     with (repo / ".git" / "config").open("ab") as handle:
-        handle.write(b"[user]\n\tname = caf\xff\n")
+        handle.write(b"[user]\n\tname = x\xffy\n")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
     proc = external.run_git(["config", "--list"], cwd=repo)
 
     assert proc.returncode == 0
-    assert "user.name=caf" in proc.stdout
+    assert "user.name=x" in proc.stdout
+    assert "\udcff" in proc.stdout
 
 
 def test_offload_rechecks_for_unsupported_members_after_the_prompt(
