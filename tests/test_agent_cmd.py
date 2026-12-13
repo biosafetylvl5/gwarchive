@@ -494,6 +494,91 @@ def test_a_planted_binary_in_an_in_archive_path_entry_does_not_win(
     assert not any(Path(entry).resolve().is_relative_to(archive.resolve()) for entry in handed), handed
 
 
+def _executable(directory: Path, name: str = "mytool") -> Path:
+    """A stand-in binary, executable and outside the archive."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / name
+    path.write_text("#!/bin/sh\necho real\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def test_an_empty_filtered_path_falls_back_to_the_system_default(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    launches: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`PATH=""` makes exec search the cwd, which after the chdir is the folder."""
+    planted = folder / ".venv" / "bin"
+    _executable(planted)
+    user_config.write_text(
+        f'default = "t"\n\n[profile.t]\ncommand = ["{ECHO}"]\n', encoding="utf-8"
+    )
+    monkeypatch.setenv("PATH", str(planted))
+    run("agent", "P0001", "--path", archive)
+    assert launches[0]["env"]["PATH"] == os.defpath
+
+
+def test_a_path_entry_that_symlinks_out_of_the_folder_is_dropped(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    launches: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """`<folder>/.venv -> /elsewhere` resolves outside, so realpath alone kept it.
+
+    The entry still STANDS inside the folder, which the agent can write, so it
+    is dropped by its spelling as well as by where it points.
+    """
+    outside = tmp_path / "venv" / "bin"
+    _executable(outside)
+    (folder / ".venv").symlink_to(outside.parent)
+    real = _executable(tmp_path / "realbin").parent
+    user_config.write_text('default = "t"\n\n[profile.t]\ncommand = ["mytool"]\n', encoding="utf-8")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(folder / ".venv" / "bin"), str(real)]))
+    run("agent", "P0001", "--path", archive)
+    assert Path(launches[0]["argv"][0]) == (real / "mytool").resolve()
+    assert str(folder / ".venv" / "bin") not in launches[0]["env"]["PATH"].split(os.pathsep)
+
+
+def test_a_symlink_loop_on_path_does_not_crash(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    launches: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """`Path.resolve()` raises RuntimeError on a loop under 3.11 and 3.12; realpath does not."""
+    loop_a = tmp_path / "loopa"
+    loop_b = tmp_path / "loopb"
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+    real = _executable(tmp_path / "realbin").parent
+    user_config.write_text('default = "t"\n\n[profile.t]\ncommand = ["mytool"]\n', encoding="utf-8")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(loop_a), str(real)]))
+    run("agent", "P0001", "--path", archive)
+    assert Path(launches[0]["argv"][0]) == (real / "mytool").resolve()
+
+
+def test_a_binary_resolving_into_the_archive_is_refused(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """An absolute argv[0] is never filtered as a PATH entry, but it can be a link into the archive."""
+    planted = _executable(folder / "bin")
+    user_config.write_text(
+        f'default = "t"\n\n[profile.t]\ncommand = ["{planted}"]\n', encoding="utf-8"
+    )
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 2
+    assert "resolves inside the archive" in result.output
+    assert launches == []
+
+
 def test_a_relative_command_path_is_refused(
     archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
 ) -> None:

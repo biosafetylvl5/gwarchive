@@ -513,7 +513,15 @@ def agent(
     search = [
         entry
         for entry in (raw_path or "").split(os.pathsep)
-        if os.path.isabs(entry) and parts_below(Path(entry).resolve(), base_path) is None
+        if os.path.isabs(entry)
+        # Both spellings, because a symlinked `<folder>/.venv` resolves
+        # outside and the realpath alone would keep the entry that stands
+        # inside. realpath rather than resolve(): a symlink loop raises
+        # RuntimeError from the latter on 3.11 and 3.12.
+        and all(
+            parts_below(Path(spelling), base_path) is None
+            for spelling in (os.path.abspath(entry), os.path.realpath(entry))
+        )
     ]
     resolved = None
     if search or os.path.isabs(argv[0]):
@@ -522,7 +530,15 @@ def agent(
         # empty search would be split back into one relative entry instead.
         resolved = shutil.which(argv[0], path=os.pathsep.join(search))
     if resolved is not None:
-        resolved = str(Path(resolved).resolve())
+        # The binary itself can be a symlink into the archive, and an absolute
+        # argv[0] is never filtered -- only the path entries are.
+        resolved = os.path.realpath(resolved)
+        if parts_below(Path(resolved), base_path) is not None:
+            raise die(
+                f"{argv[0]} resolves inside the archive",
+                code=2,
+                fix=f"install it outside the archive, or fix 'command' in {agentconf.user_config_path()}",
+            )
     if resolved is None:
         raise die(
             f"{argv[0]} is not on your PATH",
@@ -566,7 +582,9 @@ def agent(
     # names what runs. Kept out of `environment`, which --json prints as the
     # profile's own env.
     if raw_path is not None:
-        launch_env.setdefault("PATH", os.pathsep.join(search))
+        # An empty filtered PATH would search the cwd -- the folder -- after
+        # run_agent chdirs, which is exactly what this filter exists to stop.
+        launch_env.setdefault("PATH", os.pathsep.join(search) or os.defpath)
     raise typer.Exit(external.run_agent(argv, launch_env, folder, chosen.replace_process))
 
 
