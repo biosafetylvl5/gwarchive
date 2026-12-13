@@ -177,7 +177,7 @@ def test_fallback_extraction_refuses_a_directory_over_a_local_file(
     assert after.st_mtime == before.st_mtime
 
 
-def test_fallback_extraction_keeps_an_existing_directorys_mode(
+def test_fallback_extraction_keeps_an_existing_directory_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """3.11.0-3.11.3 swallowed FileExistsError while creating a directory and
