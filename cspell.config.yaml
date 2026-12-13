@@ -137,6 +137,7 @@ words:
   - copytree
   - cpython
   - creativecommons
+  - defpath
   - delenv
   - deletefile
   - dialtimeout
@@ -200,7 +201,9 @@ words:
   - RDONLY
   - Renderable
   - reqs
+  - realpath
   - rmtree
+  - samefile
   - scriptability
   - sdist
   - setitimer
@@ -255,9 +258,12 @@ ignoreWords:
   - caseprobe
   - caseprobedir
   - keepme
+  - loopa
+  - loopb
   - mred
   - nosuchuser
   - sstx
   - udcff
+  - xffy
   - Ünïcödé
 import: []
