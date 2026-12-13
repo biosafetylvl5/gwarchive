@@ -157,8 +157,7 @@ def test_fallback_extraction_refuses_a_directory_over_a_local_file(
     with tarfile.open(obj, "w:gz") as tar:
         info = tarfile.TarInfo("sub")
         info.type = tarfile.DIRTYPE
-        info.mode = 0o755
-        info.mtime = 1_000_000
+        info.mode = 0o755  # the default timestamp, 1970, is not the file's
         tar.addfile(info)
     dest = tmp_path / "dest"
     dest.mkdir()
