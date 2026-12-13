@@ -260,17 +260,21 @@ def check_no_overwrite(
     raise die(f"Destination already exists: {display(target, base_path)}", fix=fix)
 
 
-def check_prefix_available(target: Path, base_path: Path, source_path: Path | None) -> None:
+def check_prefix_available(target: Path, base_path: Path, source_path: Path) -> None:
     """Refuse a move or copy that would produce two folders with one prefix.
 
-    Also refuses burying a prefixed folder inside another folder: prefixes are
+    Also refuses burying a prefixed FOLDER inside another folder: prefixes are
     resolved only at a category's own level, so a nested one is both unfindable
-    and unallocated against.
+    and unallocated against. Only a folder qualifies -- a file never holds a
+    prefix, whatever it is called -- and only inside the archive: a target
+    outside it is on no scanned level, so nesting it there hides nothing.
     """
     prefix = folder_prefix(target.name)
-    at_category_level = rel(target.parent, base_path) in CATEGORY_NAMES
+    target_parent = rel(target.parent, base_path)
+    at_category_level = target_parent in CATEGORY_NAMES
+    inside_archive = not target_parent.startswith("..")
 
-    if prefix and not at_category_level:
+    if prefix and not at_category_level and inside_archive and source_path.is_dir():
         # find, list and allocate_number scan one level under a category, so a
         # prefixed folder nested deeper is invisible: its number is reissued to
         # a new folder, the original drops out of every lookup, and moving it
@@ -290,9 +294,9 @@ def check_prefix_available(target: Path, base_path: Path, source_path: Path | No
         warn(f"{target.name} has no GWArchive prefix -- 'verify' will flag it.")
         return
 
-    source_resolved = source_path.resolve() if source_path else None
+    source_resolved = source_path.resolve()
     for existing in find_folders_by_prefix(prefix, base_path):
-        if source_resolved and existing.resolve() == source_resolved:
+        if existing.resolve() == source_resolved:
             continue
         raise die(
             f"{prefix} is already taken by {display(existing, base_path)}\n"

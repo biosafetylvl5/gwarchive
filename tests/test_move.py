@@ -3,6 +3,7 @@
 Fixtures live in conftest.py.
 """
 
+import os
 import shlex
 from pathlib import Path
 
@@ -582,3 +583,35 @@ def test_rename_still_takes_brackets_unicode_and_emoji(archive: Path) -> None:
     name = "[final] 東京 👨\u200d👩\u200d👧 – v2"
     assert run("rename", "P1", name, "--path", archive).exit_code == 0
     assert (archive / "Project" / f"P0001 {name}").is_dir()
+
+
+@pytest.mark.parametrize("verb", ["cp", "mv"])
+def test_a_folder_can_leave_the_archive_for_a_path_outside_it(
+    archive: Path, tmp_path: Path, verb: str
+) -> None:
+    """The bury guard only asked whether the target sat below a category, so a
+    destination outside the archive counted as inside a folder: `cp P1 /Volumes/usb/`
+    was refused for burying a prefix where no category, and no scan, exists.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    result = run(verb, "P1", f"{outside}{os.sep}", "--path", archive)
+    assert result.exit_code == 0, result.stderr
+    assert (outside / "P0001 Alpha").is_dir()
+    if verb == "mv":
+        assert not (archive / "Project" / "P0001 Alpha").exists()
+
+
+def test_a_file_named_like_a_prefix_can_be_filed_into_a_subfolder(archive: Path, tmp_path: Path) -> None:
+    """A file's name is not an identifier: `P0007 scan.pdf` holds no prefix in
+    allocation, so refusing it as a buried folder made a scan named after a
+    number impossible to file.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    run("mksub", "P1", "Notes", "--path", archive)
+    subfolder = archive / "Project" / "P0001 Alpha" / "P0001.01 Notes"
+    (tmp_path / "P0007 scan.pdf").write_text("scan")
+    result = run("mv", tmp_path / "P0007 scan.pdf", subfolder, "--path", archive)
+    assert result.exit_code == 0, result.stderr
+    assert (subfolder / "P0007 scan.pdf").is_file()

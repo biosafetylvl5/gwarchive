@@ -27,3 +27,31 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a folder can be copied or moved to a path outside the archive again"
+    description: |
+      The guard that refuses burying a prefixed folder asked only whether the
+      target sat below a category, so a destination outside the archive counted
+      as being inside a folder: `cp P1 /Volumes/usb/` and `mv P1 /Volumes/usb/`
+      exited 2, telling the user to file the folder under a category it was
+      deliberately leaving. A file whose name merely looks prefixed was refused
+      the same way, so `P0007 scan.pdf` could not be filed into a subfolder at
+      all -- a file holds no prefix in allocation.
+
+      The refusal now needs a source that is a directory and a target inside the
+      archive. Nesting a folder deeper than a category there is still refused,
+      and a copy is judged by the entry it copies.
+
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/destination.py
+        - src/gwarchive/commands/move.py
+        - tests/test_move.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

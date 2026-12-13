@@ -197,7 +197,9 @@ def cp(
 
     target = resolve_destination(source_path, destination, base_path, rename=rename, fresh_number=True)
     check_not_nested(source_path, target)
-    check_prefix_available(target, base_path, None)
+    # The copy's own source, so the guard can tell a folder from a file: a file
+    # carries no prefix into allocation and must never be refused for its name.
+    check_prefix_available(target, base_path, source_path)
 
     verb = "link" if link else "copy"
     if dry_run:
