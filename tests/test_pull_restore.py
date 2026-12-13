@@ -3,6 +3,9 @@
 Fixtures live in conftest.py.
 """
 
+import contextlib
+import os
+import tarfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -84,17 +87,47 @@ def test_pull_downloads_from_remote(archive: Path, rclone: Callable[..., list[li
     assert calls[0][2] == str(archive / "Project" / "P0001 Alpha")
 
 
+def as_python_3_11_0(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make tarfile behave like 3.11.3, before filter="data" was backported.
+
+    Two things changed together: data_filter arrived, and creating a
+    directory started re-raising FileExistsError instead of swallowing it.
+    Only the second is what let a directory member land on a local file.
+    """
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+
+    def old_mkdir(_self: tarfile.TarFile, _info: tarfile.TarInfo, target: str) -> None:
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(target, 0o700)
+
+    monkeypatch.setattr(tarfile.TarFile, "makedir", old_mkdir)
+    monkeypatch.setattr(
+        tarfile.TarFile,
+        "extraction_filter",
+        staticmethod(lambda member, *_args: member),
+        raising=False,
+    )
+
+
+@pytest.mark.parametrize("old_tarfile", [False, True], ids=["modern", "3.11.0"])
 def test_pull_reports_a_member_it_cannot_unpack(
     archive: Path,
     tmp_path: Path,
     sample: Path,
     rclone_local: list[list[str]],
     gzip_codec: None,
+    monkeypatch: pytest.MonkeyPatch,
+    old_tarfile: bool,
 ) -> None:
     """A local file squatting where the archive has a directory raised OSError
     straight out of the extraction, so `pull --yes` printed a traceback over a
     half-overwritten folder instead of a message.
+
+    On the pre-3.11.4 tarfile there was no traceback either: makedir ate the
+    FileExistsError and the run reported success over a chmod'd file.
     """
+    if old_tarfile:
+        as_python_3_11_0(monkeypatch)
     remote = tmp_path / "remote"
     assert run("offload", "P1", "--remote", remote, "--yes", "--path", archive).exit_code == 0
     (sample / "sub").write_text("in the way\n")

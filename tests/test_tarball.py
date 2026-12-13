@@ -5,12 +5,14 @@ Fixtures live in conftest.py.
 
 import contextlib
 import io
+import os
 import shutil
 import stat
 import tarfile
 from pathlib import Path
 
 import pytest
+import typer
 from conftest import hostile_archive
 
 from gwarchive import naming, tarball
@@ -90,7 +92,9 @@ def test_fallback_extraction_clamps_modes_without_the_data_filter(
     Unclamped, a setuid bit survives and a 0o555 directory member comes out
     read-only, after which its own child cannot be written.
     """
-    monkeypatch.delattr(tarfile, "data_filter")
+    # raising=False: on 3.11.0-3.11.3 -- exactly the range this fallback is for
+    # -- tarfile has no data_filter to delete.
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
     # Modern tarfile defaults to data_filter when none is given; the identity
     # filter makes extract() behave like 3.11.3, which applied modes verbatim.
     monkeypatch.setattr(
@@ -125,6 +129,52 @@ def test_fallback_extraction_clamps_modes_without_the_data_filter(
     assert (dest / "locked" / "child.txt").read_text() == "x"
     assert (dest / "locked").stat().st_mode & stat.S_IWUSR
     assert stat.S_IMODE((dest / "setuid.bin").stat().st_mode) == 0o755
+
+
+def test_fallback_extraction_refuses_a_directory_over_a_local_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """3.11.0-3.11.3 swallowed FileExistsError while creating the directory and
+    fell through to applying the mode and timestamp, so a directory member
+    landed on a local file: 0o755 and the archive's date, on the user's bytes.
+    """
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+
+    def old_mkdir(_self: tarfile.TarFile, _info: tarfile.TarInfo, target: str) -> None:
+        # 3.11.0-3.11.3: FileExistsError was swallowed whole, without the
+        # "and it is not the directory we wanted" check the backport added.
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(target, 0o700)
+
+    monkeypatch.setattr(tarfile.TarFile, "makedir", old_mkdir)
+    monkeypatch.setattr(
+        tarfile.TarFile,
+        "extraction_filter",
+        staticmethod(lambda member, *_args: member),
+        raising=False,
+    )
+    obj = tmp_path / "dirs.tar.gz"
+    with tarfile.open(obj, "w:gz") as tar:
+        info = tarfile.TarInfo("sub")
+        info.type = tarfile.DIRTYPE
+        info.mode = 0o755
+        info.mtime = 1_000_000
+        tar.addfile(info)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    squatter = dest / "sub"
+    squatter.write_text("mine\n")
+    squatter.chmod(0o600)
+    before = squatter.stat()
+
+    with pytest.raises(typer.Exit) as raised:
+        tarball.extract_archive(obj, dest, "tar.gz")
+
+    assert raised.value.exit_code == 1
+    assert "Could not unpack sub into dest: File exists" in capsys.readouterr().err
+    after = squatter.stat()
+    assert stat.S_IMODE(after.st_mode) == 0o600
+    assert after.st_mtime == before.st_mtime
 
 
 def test_pick_codec_prefers_zstd_and_falls_back_to_gzip(monkeypatch: pytest.MonkeyPatch) -> None:

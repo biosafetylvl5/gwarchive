@@ -23,8 +23,10 @@ pick_codec and create_archive, so callers import the MODULE and write
 tarball.pick_codec().
 """
 
+# cspell:ignore EEXIST
 import contextlib
 import copy
+import errno
 import hashlib
 import os
 import shlex
@@ -338,6 +340,11 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
                 continue
             target = folder / info.name
             try:
+                if info.isdir() and os.path.lexists(target) and not target.is_dir():
+                    # 3.11.0-3.11.3's directory creation swallowed FileExistsError
+                    # and fell through to applying the mode and timestamp, so both
+                    # landed on whatever file stood where the directory goes.
+                    raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), info.name)
                 # Unlinked, not truncated in place: resolve() cannot see a hard link, and tarfile's 'wb'
                 # would rewrite the shared inode, changing a file outside the folder.
                 if info.isfile() and os.path.lexists(target) and not target.is_dir():

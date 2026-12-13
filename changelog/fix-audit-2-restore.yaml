@@ -1,0 +1,30 @@
+bug fix:
+  - title: "restoring a directory over a local file rewrote that file's mode and timestamp"
+    description: |
+      The fallback extraction path exists for Python 3.11.0-3.11.3, where
+      tarfile swallowed `FileExistsError` while creating a directory and
+      carried on. So a directory member whose name was already taken by a
+      local file was "created" by chmod-ing it and stamping the archive's
+      time on it: 0o755 on the user's own bytes, with the run reporting
+      success.
+
+      A directory member now checks the target first and raises
+      `FileExistsError` into the existing unpack error handling, so the
+      clash is reported and the file is left alone on every Python. The
+      fallback's own test no longer deletes `tarfile.data_filter`
+      unconditionally, which it could not on the versions the fallback is
+      for.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
