@@ -31,6 +31,7 @@ import hashlib
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import tarfile
 from collections.abc import Iterator, Sequence
@@ -393,7 +394,13 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
                         # write, owner rw, and a plain default mode for directories.
                         safe = copy.copy(info)
                         if info.isdir():
-                            safe.mode = 0o755
+                            # 3.11.0-3.11.3 chmod'd a directory it did not
+                            # create, so extracting into an existing 0o700
+                            # folder published it as 0o755. Create it here, then
+                            # hand tarfile the mode it already has.
+                            with contextlib.suppress(FileExistsError):
+                                target.mkdir(parents=True)
+                            safe.mode = stat.S_IMODE(target.stat().st_mode)
                         else:
                             mode = info.mode & 0o755
                             if not mode & 0o100:

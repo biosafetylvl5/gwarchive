@@ -176,6 +176,41 @@ def test_fallback_extraction_refuses_a_directory_over_a_local_file(
     assert after.st_mtime == before.st_mtime
 
 
+def test_fallback_extraction_keeps_an_existing_directorys_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """3.11.0-3.11.3 swallowed FileExistsError while creating a directory and
+    then applied the archive's mode anyway, so a 0o700 directory the folder
+    already had came out 0o755 -- world-readable.
+    """
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+
+    def old_mkdir(_self: tarfile.TarFile, _info: tarfile.TarInfo, target: str) -> None:
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(target, 0o700)
+
+    monkeypatch.setattr(tarfile.TarFile, "makedir", old_mkdir)
+    monkeypatch.setattr(
+        tarfile.TarFile,
+        "extraction_filter",
+        staticmethod(lambda member, *_args: member),
+        raising=False,
+    )
+    obj = tmp_path / "dirs.tar.gz"
+    with tarfile.open(obj, "w:gz") as tar:
+        info = tarfile.TarInfo("private")
+        info.type = tarfile.DIRTYPE
+        info.mode = 0o755
+        tar.addfile(info)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "private").mkdir()
+    (dest / "private").chmod(0o700)
+
+    assert tarball.extract_archive(obj, dest, "tar.gz") == 1
+    assert stat.S_IMODE((dest / "private").stat().st_mode) == 0o700
+
+
 def test_pick_codec_prefers_zstd_and_falls_back_to_gzip(monkeypatch: pytest.MonkeyPatch) -> None:
     """gzip is the fallback, not the default -- and the env can force either."""
     monkeypatch.setattr(shutil, "which", lambda _name: "/opt/homebrew/bin/zstd")

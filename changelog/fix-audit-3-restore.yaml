@@ -27,3 +27,26 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "extraction on python 3.11.0 to 3.11.3 forced every directory it touched to 0o755"
+    description: |
+      The pre-`filter="data"` fallback set `safe.mode = 0o755` for every
+      directory member, but those tarfile versions chmod a directory whether
+      or not they created it. Extracting into a folder that already had a
+      `0o700` directory left it world-readable.
+
+      The fallback now creates a missing directory itself and hands tarfile
+      the mode the directory already has, so an existing one keeps its bits
+      and a new one gets the plain default.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
