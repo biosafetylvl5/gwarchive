@@ -90,3 +90,26 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a symlink created while offload waited at the prompt was deleted without being uploaded"
+    description: |
+      The symlink/fifo/socket check ran only before the confirmation prompt.
+      A link made while that prompt waited was skipped by rclone under
+      `--no-compress` and then deleted along with everything else, so its
+      target was not what survived either.
+
+      The check now runs again beside the per-folder re-read, after the
+      prompt, and a folder holding one is skipped with a warning instead of
+      offloaded.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

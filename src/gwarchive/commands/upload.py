@@ -594,6 +594,16 @@ def offload(
                 if not as_json:
                     caption(f"Skipped {display(folder, base_path)} -- nothing to offload")
                 continue
+            # The check above ran before the confirmation prompt, which is a
+            # long wait. A symlink or fifo made in that window is skipped by
+            # rclone under --no-compress and then deleted with everything else.
+            bad_links = unsupported_members(folder)
+            if bad_links:
+                warn(
+                    f"skipped {_unsupported_member_report(folder, base_path, bad_links)} -- a symlink "
+                    "or special file appeared after the check and would not survive the offload"
+                )
+                continue
 
         pfx = folder_prefix(folder.name) or ""
         desc = folder_descriptor(folder.name) or ""

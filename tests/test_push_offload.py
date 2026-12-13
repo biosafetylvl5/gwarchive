@@ -2339,3 +2339,38 @@ def test_git_output_that_is_not_utf8_does_not_crash_discovery(
 
     assert proc.returncode == 0
     assert "user.name=caf" in proc.stdout
+
+
+def test_offload_rechecks_for_unsupported_members_after_the_prompt(
+    archive: Path, rclone: Callable[..., list[list[str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A symlink made while the confirmation waits is skipped by rclone under
+    --no-compress and then deleted along with everything else.
+
+    The check ran only before the prompt, which is the longest wait in the
+    command.
+    """
+    rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "real.txt").write_text("data\n")
+
+    from rich.text import Text
+
+    from gwarchive.commands import upload
+
+    real_confirm = upload.confirm_destructive
+
+    def confirm_then_link(summary: str | Text, prompt: str, *, yes: bool) -> bool:
+        (folder / "late.txt").symlink_to(folder / "real.txt")
+        return real_confirm(summary, prompt, yes=yes)
+
+    monkeypatch.setattr(upload, "confirm_destructive", confirm_then_link)
+
+    res = run("offload", "P1", "--no-compress", "--remote", "nas:archive", "--yes", "--path", archive)
+
+    assert res.exit_code == 0
+    assert "late.txt" in res.stderr
+    assert (folder / "late.txt").is_symlink()
+    assert (folder / "real.txt").read_text() == "data\n"
+    assert not tombstone.is_offloaded(folder)
