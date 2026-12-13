@@ -96,3 +96,28 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a legacy archive cut at a block boundary restored short and cleared the offloaded flag"
+    description: |
+      An object with no recorded sha256 is extracted unverified, and a gzip
+      stream cut at a 16 KiB block boundary is still a valid stream that ends
+      early: `extract_archive` returned fewer members than the version records
+      and `pull_archive` only warned. `restore` then cleared `offloaded_at`,
+      so the folder read as complete while members of the archive were never
+      written.
+
+      Extracting fewer members than recorded is now fatal, with the tombstone
+      left untouched and a hint that the remote object is incomplete. Extracting
+      more than recorded still warns, as before.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/sync.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

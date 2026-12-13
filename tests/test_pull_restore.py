@@ -4,6 +4,7 @@ Fixtures live in conftest.py.
 """
 
 import contextlib
+import io
 import os
 import tarfile
 from collections.abc import Callable, Sequence
@@ -261,3 +262,53 @@ def test_restore_with_a_version_skips_a_live_folder_that_has_no_archive(
 
     assert result.exit_code == 0
     assert "not offloaded" in result.stdout
+
+
+def test_a_short_legacy_archive_never_clears_offloaded(
+    archive: Path, tmp_path: Path, rclone_local: list[list[str]]
+) -> None:
+    """A version with no recorded sha256 is extracted unverified, and an object
+    cut at a block boundary is still a valid gzip stream: it restored short,
+    warned, and the restore cleared offloaded_at over the missing members.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "notes.txt").write_text("top level\n")
+    # The object sits beside the folder's remote directory, not inside it.
+    remote_project = tmp_path / "remote" / "Project"
+    remote_dir = remote_project / "P0001 Alpha"
+    remote_dir.mkdir(parents=True)
+    name = "P0001 Alpha.20260101-000001.tar.gz"
+    with tarfile.open(remote_project / name, "w:gz") as tar:
+        info = tarfile.TarInfo("notes.txt")
+        info.size = 4
+        tar.addfile(info, io.BytesIO(b"only"))
+    tombstone.write_tombstone(
+        folder,
+        {
+            "prefix": "P0001",
+            "offloaded_at": "2026-01-01T00:00:00",
+            "remotes": [str(remote_dir)],
+            "archive": {
+                "format": "tar.gz",
+                "keep": 1,
+                "versions": [
+                    {
+                        "name": name,
+                        "format": "tar.gz",
+                        "pushed_at": "2026-01-01T00:00:01",
+                        "member_count": 2,
+                        "remotes": [str(remote_dir)],
+                    }
+                ],
+            },
+        },
+    )
+
+    result = run("restore", "P1", "--yes", "--path", archive)
+
+    assert result.exit_code == 1
+    assert "restored 1 member(s) but records 2" in result.stderr
+    assert "incomplete" in result.stderr
+    meta = tombstone.read_tombstone(folder) or {}
+    assert meta.get("offloaded_at")
