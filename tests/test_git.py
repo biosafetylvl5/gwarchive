@@ -2097,7 +2097,13 @@ def test_a_users_own_ssh_command_is_left_alone(
     monkeypatch.setenv("GIT_SSH_COMMAND", "ssh -i ~/.ssh/archive")
     calls = spy_git(monkeypatch)
     assert push_json(archive, remote)[0] == 0
-    assert all(not kw.get("env") for args, kw in calls if "ls-remote" in args or "push" in args)
+    network = [kw.get("env") for args, kw in calls if "ls-remote" in args or "push" in args]
+    assert network, "no network command ran"
+    for env in network:
+        assert isinstance(env, dict), env
+        # The lazy-fetch guard travels with every network command; the user's
+        # own ssh command must not be overridden by ours.
+        assert "GIT_SSH_COMMAND" not in env, env
 
 
 # --- soft failures, continued -------------------------------------------------------------
