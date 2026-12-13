@@ -210,11 +210,15 @@ def yield_prefix(own: Path, rivals: Iterable[Path]) -> bool:
     again. When both sides see each other both hand the number back, so the
     caller sleeps before retrying rather than racing in lockstep.
 
-    ``rivals`` are the folders carrying the same number. Returns True when the
-    caller should allocate again. Raises when the folder is no longer empty,
-    because something already wrote into it: it is kept and reported.
+    ``rivals`` are the folders carrying the same number, compared to ``own`` by
+    inode: HFS+ stores names decomposed, so the folder create just made comes
+    back from the scan spelled differently from the typed name, and a name
+    comparison counted it as its own rival -- removed it, retried, and lost the
+    same way until the retries ran out. Returns True when the caller should
+    allocate again. Raises when the folder is no longer empty, because
+    something already wrote into it: it is kept and reported.
     """
-    clash = [other for other in rivals if other != own]
+    clash = [other for other in rivals if not same_entry(other, own)]
     if not clash:
         return False
     try:

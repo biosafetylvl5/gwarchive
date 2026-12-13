@@ -193,3 +193,27 @@ def test_create_and_mksub_refuse_a_name_of_nothing(archive: Path, name: str) -> 
     res = run("mksub", "P1", name, "--path", archive)
     assert res.exit_code == 2
     assert list((archive / "Project" / "P0001 Alpha").iterdir()) == []
+
+
+def test_a_folder_spelled_differently_is_not_its_own_rival(
+    archive: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HFS+ stores names decomposed, so the folder create had just made came
+    back from the scan spelled differently from the typed name. The clash guard
+    counted it as a rival, removed the still-empty folder, retried, and lost
+    the same way five times: every accented create and mksub failed.
+    """
+    made: list[Path] = []
+
+    def rival_under_another_spelling(prefix: str, base: Path) -> list[Path]:
+        folder = base / "Project" / f"{prefix} Café"
+        alias = base.parent / f"alias-{len(made)}"
+        made.append(folder)
+        alias.symlink_to(folder)
+        return [alias]
+
+    monkeypatch.setattr(structure, "find_folders_by_prefix", rival_under_another_spelling)
+
+    result = run("create", "P", "Café", "--path", archive)
+    assert result.exit_code == 0, result.stderr
+    assert made[0].is_dir()

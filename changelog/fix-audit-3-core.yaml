@@ -1,0 +1,27 @@
+bug fix:
+  - title: "creating a folder with an accented name no longer fails every time"
+    description: |
+      The prefix clash guard compared a new folder against its rivals by name.
+      On a volume that stores names decomposed, the folder `create` or `mksub`
+      had just made came back from the scan spelled differently from the name
+      that was typed, so the folder counted itself as a rival: it removed its
+      own still-empty directory, allocated again, and lost the same way until
+      the five retries ran out. Every accented `create` and `mksub` failed and
+      no folder was left behind.
+
+      Rivals are now compared by inode, so a folder is never its own rival
+      however its name is stored, and a genuinely different folder carrying the
+      same number is still detected.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/paths.py
+        - tests/test_structure_cmds.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
