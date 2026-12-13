@@ -119,3 +119,24 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "the pushes no longer lazy fetch through a partial clone"
+    description: |
+      `GIT_NO_LAZY_FETCH` was set on the local commands only. `_push` and
+      `_lfs_push` passed the ssh environment alone, so a partial clone could
+      fetch a missing object from its own promisor remote during a push -- and
+      that remote's `uploadpack` is the repository's to name.
+
+      Every network command's environment now carries it, ssh options or not.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

@@ -863,6 +863,45 @@ def test_a_config_hook_does_not_run_during_the_wip_commit(
     assert not marker.exists(), "the repository's config hook ran during the --wip commit"
 
 
+def test_the_pushes_refuse_to_lazy_fetch(
+    archive: Path, alpha: Path, server: Server, remote: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A partial clone fetches a missing object from its own promisor, uploadpack included.
+
+    Only `_git` turned lazy fetching off: the pushes passed `ssh_env` alone, so
+    they could reach a promisor remote the repository named.
+    """
+    from gwarchive import gitrepo
+
+    tool = alpha / "src" / "tool"
+    assert push_json(archive, remote)[0] == 0
+    (tool / ".git" / "lfs" / "objects").mkdir(parents=True)
+    commit(tool, "big")
+    real_which = gitrepo.shutil.which
+    monkeypatch.setattr(
+        gitrepo.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name == "git-lfs" else real_which(name),
+    )
+    real = external.run_git
+    envs: list[object] = []
+
+    def record(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if "push" in args:
+            envs.append(kwargs.get("env"))
+        if "lfs" in args:
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return real(args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(external, "run_git", record)
+    code, _, err = push_json(archive, remote)
+    assert code == 0, err
+    assert len(envs) == 2, envs  # lfs push, then the refs
+    for env in envs:
+        assert isinstance(env, dict), env
+        assert env.get("GIT_NO_LAZY_FETCH") == "1", env
+
+
 def test_a_run_wide_failure_keeps_the_previous_git_record(
     archive: Path, alpha: Path, server: Server, remote: Path
 ) -> None:
@@ -2359,10 +2398,14 @@ def test_a_repository_cannot_choose_the_ssh_binary(tmp_path: Path) -> None:
         timeout=5,
     )
 
-    assert gitrepo.ssh_env(cfg, repo, unattended=True) != {}, "a repo-local sshCommand was honoured"
+    assert "GIT_SSH_COMMAND" in gitrepo.ssh_env(cfg, repo, unattended=True), (
+        "a repo-local sshCommand was honoured"
+    )
 
     user = gitrepo.Repo(path, "r", path / ".git", False, config=config, local_keys=set())
-    assert gitrepo.ssh_env(cfg, user, unattended=True) == {}, "the user's own sshCommand was ignored"
+    assert "GIT_SSH_COMMAND" not in gitrepo.ssh_env(cfg, user, unattended=True), (
+        "the user's own sshCommand was ignored"
+    )
 
 
 def test_git_safety_disarms_credential_helpers_and_the_ext_transport() -> None:

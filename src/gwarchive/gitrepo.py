@@ -209,14 +209,21 @@ def recorded_path(description: object) -> str | None:
 
 
 def ssh_env(cfg: GitConfig, repo: Repo, unattended: bool) -> dict[str, str]:
-    """ssh options for network commands, unless the user brought their own ssh."""
+    """ssh options for network commands, unless the user brought their own ssh.
+
+    Lazy fetching is off here too: in a partial clone git otherwise fetches a
+    missing object from the promise remote behind our back -- during ls-remote,
+    the push and the read-back -- and that remote's ``uploadpack`` is the
+    repository's to name.
+    """
     # A repository-local core.sshCommand is the folder choosing what runs, so
     # it does not count as "the user brought their own ssh". Their global one,
     # and GIT_SSH_COMMAND in the environment, still do.
+    env = {"GIT_NO_LAZY_FETCH": "1"}
     if os.environ.get("GIT_SSH_COMMAND") or (
         repo.first("core.sshcommand") and "core.sshcommand" not in repo.local_keys
     ):
-        return {}
+        return env
     opts = [
         f"ConnectTimeout={cfg.timeout}",
         "ServerAliveInterval=15",
@@ -224,7 +231,8 @@ def ssh_env(cfg: GitConfig, repo: Repo, unattended: bool) -> dict[str, str]:
     ]
     if unattended:
         opts.insert(0, "BatchMode=yes")
-    return {"GIT_SSH_COMMAND": "ssh " + " ".join(f"-o {o}" for o in opts)}
+    env["GIT_SSH_COMMAND"] = "ssh " + " ".join(f"-o {o}" for o in opts)
+    return env
 
 
 def stall_options(cfg: GitConfig, *, lfs: bool = False) -> list[str]:
