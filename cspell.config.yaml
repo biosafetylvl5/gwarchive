@@ -225,8 +225,10 @@ words:
   # Git's own config keys, spelled the way git spells them.
   - askpass
   - ASKPASS
+  - customtransfer
   - gitproxy
   - receivepack
+  - standalonetransferagent
   - uploadpack
 ignoreWords:
   - norecursedirs
