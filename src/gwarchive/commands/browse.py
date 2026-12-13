@@ -38,6 +38,7 @@ from gwarchive.output import (
     warn,
 )
 from gwarchive.paths import (
+    category_dirs,
     display,
     iter_archive_folders,
     require_archive,
@@ -133,13 +134,8 @@ def find_folders(
     if depth is not None:
         recursive = True
 
-    searched = [CATEGORIES[category]] if category else list(CATEGORIES.values())
-
     hits: list[tuple[str, Path]] = []
-    for cat in searched:
-        cat_path = base_path / cat
-        if not cat_path.exists():
-            continue
+    for cat, cat_path in category_dirs(base_path, CATEGORIES[category] if category else None):
         # iterdir unless asked: rglob walks every file under the whole category,
         # so a plain search paid for the tree it then threw away.
         walk = cat_path.rglob("*") if recursive else cat_path.iterdir()
