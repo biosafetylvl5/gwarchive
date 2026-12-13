@@ -6,7 +6,7 @@ Fixtures live in conftest.py.
 import contextlib
 import os
 import tarfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
@@ -107,6 +107,40 @@ def as_python_3_11_0(monkeypatch: pytest.MonkeyPatch) -> None:
         staticmethod(lambda member, *_args: member),
         raising=False,
     )
+
+
+def test_restore_checks_the_version_on_every_target_before_fetching(
+    archive: Path,
+    tmp_path: Path,
+    sample: Path,
+    rclone_local: list[list[str]],
+    stamps: Callable[[Sequence[str]], None],
+    gzip_codec: None,
+) -> None:
+    """The version was picked inside the fetch loop, so a two-folder restore
+    where only the first had a v2 restored that one and then died on the second.
+    """
+    calls = rclone_local
+    stamps(["20260101-000001", "20260101-000002", "20260101-000003"])
+    remote = tmp_path / "remote"
+    assert run("push", "P1", "--remote", remote, "--keep", 0, "--path", archive).exit_code == 0
+    (sample / "notes.txt").write_text("second push\n")
+    assert run("push", "P1", "--remote", remote, "--keep", 0, "--path", archive).exit_code == 0
+    run("create", "P", "Beta", "--path", archive)
+    beta = archive / "Project" / "P0002 Beta"
+    (beta / "b.txt").write_text("beta\n")
+    assert run("push", "P2", "--remote", remote, "--path", archive).exit_code == 0
+    for folder in (sample, beta):
+        meta = tombstone.read_tombstone(folder) or {}
+        meta["offloaded_at"] = "2026-01-01T00:00:00"
+        tombstone.write_tombstone(folder, meta)
+    calls.clear()  # the pushes above are not what this is about
+
+    result = run("restore", "P", "--version", 2, "--yes", "--path", archive)
+
+    assert result.exit_code == 2
+    assert "No such version" in result.stderr
+    assert [call for call in calls if call[0] == "copyto"] == []
 
 
 @pytest.mark.parametrize("old_tarfile", [False, True], ids=["modern", "3.11.0"])

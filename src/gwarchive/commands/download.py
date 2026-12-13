@@ -183,7 +183,17 @@ def fetch_folders(
     # Read every target's state once, before anything is fetched: the
     # confirmation below needs to know the whole batch's local-file exposure
     # up front, not folder by folder as each one is about to be clobbered.
-    Prepared = tuple[str, Path, dict[str, object], bool, list[str], "dict[str, object] | None", int, bool]
+    Prepared = tuple[
+        str,
+        Path,
+        dict[str, object],
+        bool,
+        list[str],
+        "dict[str, object] | None",
+        "dict[str, object] | None",
+        int,
+        bool,
+    ]
     prepared: list[Prepared] = []
     for cat_name, folder in targets:
         existing_meta = require_tombstone(folder, base_path)
@@ -201,8 +211,22 @@ def fetch_folders(
             )
         _, file_count = compute_folder_stats(folder)
         will_skip = clear_offloaded and not offloaded and len(targets) > 1
+        # Chosen here, not in the fetch loop below: selecting it there meant
+        # `restore P --version 3` restored every folder that had a v3 and only
+        # then died on the first that did not.
+        version_entry = select_version(arch, version) if arch and not will_skip else None
         prepared.append(
-            (cat_name, folder, existing_meta, offloaded, prev_remotes, arch, file_count, will_skip)
+            (
+                cat_name,
+                folder,
+                existing_meta,
+                offloaded,
+                prev_remotes,
+                arch,
+                version_entry,
+                file_count,
+                will_skip,
+            )
         )
 
     # Extraction rewrites every member it carries, and a --no-compress copy
@@ -213,7 +237,7 @@ def fetch_folders(
     # them.
     overwrite_targets: list[tuple[Path, int]] = [
         (folder, file_count)
-        for _, folder, _, _, _, _, file_count, will_skip in prepared
+        for _, folder, _, _, _, _, _, file_count, will_skip in prepared
         if file_count and not will_skip
     ]
     if overwrite_targets and not dry_run:
@@ -230,7 +254,17 @@ def fetch_folders(
 
     results: list[dict[str, object]] = []
 
-    for cat_name, folder, existing_meta, offloaded, prev_remotes, arch, file_count, will_skip in prepared:
+    for (
+        cat_name,
+        folder,
+        existing_meta,
+        offloaded,
+        prev_remotes,
+        arch,
+        version_entry,
+        file_count,
+        will_skip,
+    ) in prepared:
         shown = display(folder, base_path)
 
         if will_skip:
@@ -244,7 +278,6 @@ def fetch_folders(
         if clear_offloaded and not offloaded and not prev_remotes and not remote:
             warn(f"{shown} does not appear to be offloaded.")
 
-        version_entry = select_version(arch, version) if arch else None
         version_remotes = get_recorded_remotes(version_entry) if version_entry else None
         src = resolve_fetch_source(remote, prev_remotes, cat_name, folder.name, command, version_remotes)
         # Named before the branch so --json reports it on a dry run too.

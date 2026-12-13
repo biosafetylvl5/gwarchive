@@ -80,3 +80,26 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a batch restore picked its version folder by folder, restoring some and then failing"
+    description: |
+      `restore P --version 3` selected the version inside the fetch loop, so every
+      folder reached before the first one without a v3 was restored -- or, with
+      `--version 1` and `--keep 0`, overwritten with the wrong copy -- and the
+      command then exited on a version that never existed.
+
+      The version is now chosen while the batch is prepared, before anything is
+      fetched: one folder missing the requested version stops the whole run with
+      nothing touched, and the same choice is reused for the fetch itself.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/download.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
