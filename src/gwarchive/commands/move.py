@@ -99,6 +99,9 @@ def _relocate(
 
     # The record is keyed by path, so leaving it behind turns an approved
     # folder -- and a `revoked` one, which is a refusal -- into `absent`.
+    # shortcut: keyed on the source as typed; a path typed in another case on
+    # APFS misses the record (prefixes resolve to the on-disk spelling).
+    # Canonicalise before the move if that is ever reported.
     relocate_approval(source, target)
     ok(transfer_message(done, source, target, base_path))
 

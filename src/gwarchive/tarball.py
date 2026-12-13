@@ -352,6 +352,9 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
     # (st_dev, st_ino) -> the member that wrote it. On a volume that folds case
     # or Unicode normalization, two members can name one file: the second
     # overwrote the first and the count still matched.
+    # shortcut: files only; directories differing in case merge without
+    # overwriting anything, so they are not refused. Upgrade if a member count
+    # check ever needs them.
     claimed: dict[tuple[int, int], str] = {}
     folder_arg = shlex.quote(str(folder))
     try:
