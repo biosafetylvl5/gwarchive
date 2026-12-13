@@ -177,3 +177,19 @@ def test_a_concurrent_mksub_cannot_leave_two_subfolders_on_one_number(
 
     assert run("mksub", "P1", "Zed", "--path", archive).exit_code == 0
     assert sorted(p.name for p in parent.iterdir()) == ["P0001.01 Alpha", "P0001.02 Zed"]
+
+
+@pytest.mark.parametrize("name", ["", "   "])
+def test_create_and_mksub_refuse_a_name_of_nothing(archive: Path, name: str) -> None:
+    """`create P ""` made a folder called `P0002 `: the prefix with a trailing
+    space where a name should be, which nothing displays and nothing can find.
+    """
+    res = run("create", "P", name, "--path", archive)
+    assert res.exit_code == 2
+    assert "is empty" in res.stderr
+    assert list((archive / "Project").iterdir()) == []
+
+    run("create", "P", "Alpha", "--path", archive)
+    res = run("mksub", "P1", name, "--path", archive)
+    assert res.exit_code == 2
+    assert list((archive / "Project" / "P0001 Alpha").iterdir()) == []

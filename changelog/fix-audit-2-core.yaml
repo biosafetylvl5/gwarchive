@@ -80,3 +80,28 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "an empty or whitespace-only name is refused instead of making a folder called `P0002 `"
+    description: |
+      `create P ""` created a folder whose name was the new prefix and a
+      trailing space: the identifier with no descriptor, invisible in a listing
+      and impossible to type, and its number spent. `mksub`, `rename` and
+      mv/cp's `--rename` accepted the same emptiness.
+
+      `name_problem` now reports an empty descriptor, so every command that
+      takes one refuses it with exit 2 before anything is allocated. A literal
+      destination is unaffected: `path=True` still allows what the path form
+      needs, and a blank destination there is refused by its own message.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/naming.py
+        - tests/test_pure.py
+        - tests/test_structure_cmds.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

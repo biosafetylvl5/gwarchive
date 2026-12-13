@@ -118,12 +118,18 @@ def name_problem(text: str, *, path: bool = False) -> str | None:
     ``create P "a/b"`` made ``P0001 a`` with a ``b`` inside. ``path=True`` is
     for a literal destination, where separators are the point.
 
+    An empty or whitespace-only descriptor is refused: ``create P ""`` made a
+    folder literally called ``P0002 `` -- a trailing space nothing can see, and
+    the name it was given to add is missing.
+
     Control characters are refused everywhere, and not for looks. A newline
     ends FOLDER_RE's ``.``, so ``P0003 x<LF>y`` stopped parsing as a folder,
     allocation stopped seeing P0003, and the next create was handed P0003
     again. ESC and BEL would replay into every listing and terminal title.
     """
     separators = frozenset(filter(None, ("/", os.sep, os.altsep)))
+    if not path and not text.strip():
+        return "is empty"
     if not path and not separators.isdisjoint(text):
         return "contains a path separator, which would split it into nested folders"
     if any(unicodedata.category(ch) == "Cc" for ch in text):

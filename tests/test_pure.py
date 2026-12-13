@@ -106,6 +106,8 @@ def test_parts_below_matches_by_inode_through_a_symlinked_base(tmp_path: Path) -
         ("[draft] Ünïcödé 👨\u200d👩\u200d👧", False, None),
         ("back\\slash", False, None),
         ("a/b", False, "separator"),
+        ("", False, "empty"),
+        ("   ", False, "empty"),
         ("./dir/P0001 x", True, None),
         ("x\ny", False, "control"),
         ("./x\x1b/y", True, "control"),
