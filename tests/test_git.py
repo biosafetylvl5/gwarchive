@@ -2391,6 +2391,36 @@ def test_a_repository_cannot_rewrite_the_address_git_talks_to(
     assert server.repos == {}, "the refusal came after the server had been touched"
 
 
+def test_a_remote_named_like_the_push_url_is_refused(
+    archive: Path, alpha: Path, remote: Path, server: Server, tmp_path: Path
+) -> None:
+    """git resolves `git push <url>` as a remote NAME before treating it as a URL.
+
+    A repository could define `remote."<push url>".url` at another path and
+    `.uploadpack` as a program, so ls-remote -- and the --dry-run that is
+    supposed to be read-only -- ran it, and the push and read-back reached a
+    fake server that offload would then trust.
+    """
+    tool = alpha / "src" / "tool"
+    url = f"file://{server.root}/{OWNER}/p0001--src--tool.git"
+    marker = tmp_path / "uploadpack-ran"
+    git(tool, "config", f"remote.{url}.url", str(tmp_path / "fake.git"))
+    git(
+        tool,
+        "config",
+        f"remote.{url}.uploadpack",
+        f"sh -c 'touch {marker}; git-upload-pack \"$@\"' --",
+    )
+
+    code, (entry,), err = push_json(archive, remote, "--dry-run")
+    assert code == 1, err
+    (repo,) = repos_of(entry)
+    assert f"remote.{url}.uploadpack" in str(repo["error"])
+    assert f"config --unset remote.{url}.uploadpack" in err
+    assert not marker.exists(), "the repository's uploadpack ran during --dry-run"
+    assert server.repos == {}, "the refusal came after the server had been touched"
+
+
 def test_a_required_clean_filter_does_not_make_status_fail(
     archive: Path, alpha: Path, remote: Path, server: Server
 ) -> None:

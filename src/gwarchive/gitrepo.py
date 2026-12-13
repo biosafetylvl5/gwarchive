@@ -783,18 +783,30 @@ def preflight(
         for repo in fg.active():
             if repo.error:
                 continue
-            rewrites = sorted(key for key in repo.local_keys if key.startswith("url."))
-            if rewrites:
-                # `url.<base>.insteadOf` rewrites the address git hands the
-                # remote, and the repository chose it: ls-remote, push and
-                # read-back alike would reach whatever it names, so offload
-                # would trust a copy that is not on the server.
+            # `url.<base>.insteadOf` rewrites the address git hands the
+            # remote, and a remote NAMED like the push URL wins before the URL
+            # is parsed at all (`git push <url>` looks the argument up as a
+            # remote name first, then runs its `.uploadpack` for ls-remote and
+            # its `.url` for the push). The repository chose either, so
+            # ls-remote, push and read-back alike would reach whatever it
+            # names, and offload would trust a copy that is not on the server.
+            redirects = sorted(
+                key
+                for key in repo.local_keys
+                if key.startswith("url.")
+                or (
+                    key.startswith("remote.")
+                    and key.rindex(".") > len("remote.")
+                    and ":" in _subsection(key, "remote.")
+                )
+            )
+            if redirects:
                 repo.error = (
-                    f"the repository sets {', '.join(rewrites)}, which rewrites the address git "
+                    f"the repository sets {', '.join(redirects)}, which decides the address git "
                     "talks to, so the server copy cannot be trusted"
                 )
                 repo.fixes += [
-                    f"git -C {shlex.quote(str(repo.path))} config --unset {key}" for key in rewrites
+                    f"git -C {shlex.quote(str(repo.path))} config --unset {key}" for key in redirects
                 ]
                 continue
             if not check_server(repo, fg, forge_):

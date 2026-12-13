@@ -26,3 +26,29 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a remote named like the push address can no longer redirect a push"
+    description: |
+      `git push <address>` looks its argument up as a remote NAME before
+      treating it as a URL, and git runs that remote's `uploadpack` for
+      `ls-remote` and its `url` for the push. A repository could therefore
+      define `remote."<push url>".url` at a path of its choosing and
+      `remote."<push url>".uploadpack` as a program, which ran during
+      `--dry-run`; the push and the read-back then reached a fake server, and
+      offload would trust a copy that is not there.
+
+      Pre-flight refuses a local `remote.*` key whose name holds a colon -- no
+      real remote name does -- alongside the `url.*` keys it already refused,
+      naming each one and the command that removes it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
