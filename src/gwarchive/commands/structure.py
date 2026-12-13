@@ -5,6 +5,8 @@ from a counter, so a dry run would report a prediction, not a reservation."""
 
 import random
 import time
+from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -52,6 +54,31 @@ MAX_PREFIX_RETRIES = 5
 MAX_RACE_JITTER = 0.05
 
 
+def _claim_number(
+    name: str,
+    directory: Path,
+    next_prefix: Callable[[], str],
+    rivals: Callable[[str], Iterable[Path]],
+) -> Path:
+    """Create the folder a round allocates and keep it unless a rival holds it.
+
+    ``create`` and ``mksub`` race the same way one level apart, so the rounds
+    live here once: allocate, make the directory, and hand the number back if
+    the scan now shows another folder wearing it.
+    """
+    for _ in range(MAX_PREFIX_RETRIES):
+        prefix = next_prefix()
+        path = directory / f"{prefix} {name}"
+        # A folder already carrying this exact name was made by a concurrent
+        # twin, not by us, so it is never ours to remove.
+        if not ensure_directory(path):
+            return path
+        if not yield_prefix(path, rivals(prefix)):
+            return path
+        time.sleep(random.uniform(0, MAX_RACE_JITTER))
+    raise die(f"Lost the number race for {name} {MAX_PREFIX_RETRIES} times; try again")
+
+
 @app.command()
 def init(*, base_path: BasePath) -> None:
     """Initialize a new GWArchive structure."""
@@ -95,19 +122,12 @@ def create(
     category_path = base_path / CATEGORIES[category]
     ensure_directory(category_path)
 
-    for _ in range(MAX_PREFIX_RETRIES):
-        next_num = allocate_number(category, base_path)
-        prefix = f"{category}{next_num:04d}"
-        new_folder_path = category_path / f"{prefix} {name}"
-        # A folder already carrying this exact name was made by a concurrent
-        # twin, not by us, so it is never ours to remove.
-        if not ensure_directory(new_folder_path):
-            break
-        if not yield_prefix(new_folder_path, find_folders_by_prefix(prefix, base_path)):
-            break
-        time.sleep(random.uniform(0, MAX_RACE_JITTER))
-    else:
-        raise die(f"Lost the number race for {name} {MAX_PREFIX_RETRIES} times; try again")
+    new_folder_path = _claim_number(
+        name,
+        category_path,
+        lambda: f"{category}{allocate_number(category, base_path):04d}",
+        lambda prefix: find_folders_by_prefix(prefix, base_path),
+    )
 
     ok(f"Created {display(new_folder_path, base_path)}")
 
@@ -130,19 +150,13 @@ def mksub(
     # find_folders_by_prefix only returns folders whose prefix matches.
     assert parent_prefix
 
-    for _ in range(MAX_PREFIX_RETRIES):
-        next_sub_num = allocate_subnumber(parent_folder, parent_prefix)
-        prefix = f"{parent_prefix}.{next_sub_num:02d}"
-        new_subfolder_path = parent_folder / f"{prefix} {name}"
-        if not ensure_directory(new_subfolder_path):
-            break
-        rivals = [
+    new_subfolder_path = _claim_number(
+        name,
+        parent_folder,
+        lambda: f"{parent_prefix}.{allocate_subnumber(parent_folder, parent_prefix):02d}",
+        lambda prefix: [
             item for item in parent_folder.iterdir() if item.is_dir() and item.name.startswith(f"{prefix} ")
-        ]
-        if not yield_prefix(new_subfolder_path, rivals):
-            break
-        time.sleep(random.uniform(0, MAX_RACE_JITTER))
-    else:
-        raise die(f"Lost the number race for {name} {MAX_PREFIX_RETRIES} times; try again")
+        ],
+    )
 
     ok(f"Created {display(new_subfolder_path, base_path)}")
