@@ -327,7 +327,9 @@ def _read_config(path: Path) -> tuple[dict[str, list[str]], set[str]]:
             continue
         key, _, value = entry.partition("\n")
         config.setdefault(key.lower(), []).append(value)
-        if scope == "local":
+        # `git config --worktree` (with extensions.worktreeConfig=true) reports
+        # its own scope, and it is still the repository's choice, not the user's.
+        if scope in ("local", "worktree"):
             local.add(key.lower())
     return config, local
 

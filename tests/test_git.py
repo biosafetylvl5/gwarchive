@@ -2078,6 +2078,30 @@ def test_a_submodules_clean_filter_does_not_run_during_dry_run(
     assert [r["dirty"] for r in repos_of(entry) if r["path"] == "top"] == [True]
 
 
+def test_a_worktree_scoped_clean_filter_does_not_run_during_dry_run(
+    archive: Path, alpha: Path, remote: Path, server: Server, tmp_path: Path
+) -> None:
+    """A worktree-scoped filter belongs to the repository, not to the user.
+
+    With ``extensions.worktreeConfig`` set, ``git config --worktree`` files the
+    value under scope ``worktree``, which `_read_config` counted as the user's
+    own: the filter stayed armed and `git status` ran it.
+    """
+    repo = make_repo(alpha / "code")
+    marker = tmp_path / "MARKER"
+    git(repo, "config", "extensions.worktreeConfig", "true")
+    git(repo, "config", "--worktree", "filter.evil.clean", f"sh -c 'touch {marker}; cat'")
+    (repo / ".gitattributes").write_text("* filter=evil\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "attrs")
+    (repo / "README").write_text("changed\n")
+    marker.unlink(missing_ok=True)
+
+    code, _, err = push_json(archive, remote, "--dry-run")
+    assert code == 0, err
+    assert not marker.exists(), "a worktree-scoped clean filter ran during --dry-run"
+
+
 def test_a_repository_clean_filter_does_not_run_during_a_real_push(
     archive: Path, alpha: Path, remote: Path, server: Server, tmp_path: Path
 ) -> None:

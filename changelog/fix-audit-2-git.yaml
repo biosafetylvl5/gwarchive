@@ -1,0 +1,25 @@
+bug fix:
+  - title: "a worktree-scoped clean filter no longer runs during pre-flight"
+    description: |
+      `_read_config` counted a config key as the repository's own only when git
+      reported scope `local`. With `extensions.worktreeConfig` set, a value
+      written by `git config --worktree` reports scope `worktree`, so it was
+      filed with the user's own settings and left armed: the repository's
+      `filter.<driver>.clean` ran during `git status` in pre-flight, `--dry-run`
+      included, and a worktree-scoped `core.sshCommand` counted as the user
+      bringing their own ssh.
+
+      Both scopes are the repository's now, since both are files inside it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
