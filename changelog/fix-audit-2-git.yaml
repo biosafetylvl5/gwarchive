@@ -162,3 +162,27 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a tagging request that never answered no longer leaves the new repository behind"
+    description: |
+      When creating a repository, the topics request was the one step whose
+      failure was cleaned up: any status other than 200 or 204 deleted the
+      repository it had just made, because an untagged repository is refused by
+      every later run and only a manual delete clears it. A timeout or a reset
+      raised `ForgeError` instead of returning a status, so it skipped that
+      cleanup and left the orphan in place.
+
+      A failed request now travels the same path as a bad status: the repository
+      is deleted, and the error names what the server said.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/forge.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

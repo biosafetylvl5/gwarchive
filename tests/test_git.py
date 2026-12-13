@@ -247,6 +247,30 @@ def test_a_cleanup_that_cannot_be_reached_keeps_the_original_error(
         _forge().create("c1", "desc")
 
 
+def test_a_tagging_request_that_errors_still_removes_the_new_repository(
+    server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A timeout or reset on the PUT is the same outcome as a bad status.
+
+    Left behind, it is an untagged repository every later run refuses, and only
+    a manual delete clears.
+    """
+    real = server.request
+
+    def flaky(
+        method: str, url: str, *, token: str, body: object | None = None, timeout: float
+    ) -> forge.Reply:
+        if method == "PUT":
+            raise forge.ForgeError("cannot reach the git server: connection refused")
+        return real(method, url, token=token, body=body, timeout=timeout)
+
+    monkeypatch.setattr(forge, "request", flaky)
+    with pytest.raises(forge.ForgeError, match="connection refused; the new repository was removed"):
+        _forge().create("c1", "desc")
+    assert ("DELETE", f"/repos/{OWNER}/c1", None) in server.calls
+    assert "c1" not in server.repos
+
+
 def test_a_second_push_is_up_to_date_and_creates_nothing(
     archive: Path, alpha: Path, server: Server, remote: Path
 ) -> None:
