@@ -105,3 +105,25 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "shell-init bakes an absolute base path, so the functions work from any directory"
+    description: |
+      `shell-init --path gw` wrote the relative path into the emitted functions
+      verbatim. They are evaluated once and then run from whatever directory
+      each later shell starts in, so `gw` resolved under the cwd -- a different
+      place in every shell, and `~` was never expanded at all.
+
+      The path is expanded and made absolute before it is quoted into the
+      functions.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/shell.py
+        - tests/test_shell.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
