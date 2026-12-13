@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from conftest import run
 
-from gwarchive import naming, tombstone
+from gwarchive import naming, sync, tombstone
 
 
 @pytest.mark.parametrize("command", ["pull", "restore"])
@@ -312,3 +312,22 @@ def test_a_short_legacy_archive_never_clears_offloaded(
     assert "incomplete" in result.stderr
     meta = tombstone.read_tombstone(folder) or {}
     assert meta.get("offloaded_at")
+
+
+def test_delete_keeps_a_directory_created_after_the_snapshot(tmp_path: Path) -> None:
+    """The manifest recorded files only, and the delete step removed every empty
+    directory it found -- so a directory made during the offload went with the
+    rest, never uploaded.
+    """
+    folder = tmp_path / "folder"
+    (folder / "old").mkdir(parents=True)
+    (folder / "old" / "keep.txt").write_text("archived\n")
+    manifest = sync.snapshot_manifest(folder)
+    (folder / "late").mkdir()
+    (folder / "old" / "keep.txt").unlink()
+
+    changed, undeleted = sync.delete_archived_contents(folder, manifest)
+
+    assert (changed, undeleted) == ([], [])
+    assert (folder / "late").is_dir()
+    assert not (folder / "old").exists()

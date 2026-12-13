@@ -121,3 +121,28 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "an empty directory made during an offload was deleted without ever being uploaded"
+    description: |
+      The pre-transfer snapshot recorded files only, and the delete step
+      `rmdir`'d every empty directory it found bottom-up. A directory made
+      while the archive was being packed therefore went with the rest, though
+      it had never travelled anywhere: the archive was built before it
+      existed.
+
+      The snapshot now records the directories it saw too, and a directory is
+      removed only if it was there when the snapshot was taken. Directories
+      that were captured behave exactly as before -- removed once `rmdir`
+      proves them empty.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/sync.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

@@ -390,8 +390,17 @@ def require_tombstone(folder: Path, base_path: Path) -> dict[str, object]:
     return data or {}
 
 
+# A directory in a manifest: only its presence matters -- the delete step
+# rmdirs it once empty -- and -1 can never be a file's size.
+_DIR_ENTRY: tuple[int, int] = (-1, -1)
+
+
 def snapshot_manifest(folder: Path) -> dict[str, tuple[int, int]]:
-    """relative path -> (size, mtime_ns) for every non-reserved file, via lstat.
+    """relative path -> (size, mtime_ns) for every non-reserved entry, via lstat.
+
+    Directories the snapshot saw are recorded too, as ``_DIR_ENTRY``: the
+    delete step removes a directory only when it was here, because one made
+    during the transfer was never uploaded.
 
     Taken before packing or copying, which can take a while, so a file created
     or changed during the transfer is never deleted sight-unseen afterwards --
@@ -401,6 +410,8 @@ def snapshot_manifest(folder: Path) -> dict[str, tuple[int, int]]:
     for root, dirs, files in os.walk(folder, followlinks=False):
         root_path = Path(root)
         dirs[:] = [d for d in dirs if not _reserved_path(root_path / d, folder)]
+        for name in dirs:
+            manifest[str((root_path / name).relative_to(folder))] = _DIR_ENTRY
         for name in files:
             path = root_path / name
             if _reserved_path(path, folder):
@@ -420,9 +431,10 @@ def delete_archived_contents(
 
     Bottom-up and never ``rmtree``: a reserved path is skipped at ANY depth
     (the same rule ``create_archive`` prunes by), a changed or new file is
-    left behind and reported rather than guessed about, and a directory is
-    removed only once ``rmdir`` proves it is actually empty -- which it is not
-    when something reserved or kept still lives under it.
+    left behind and reported rather than guessed about, and a directory the
+    snapshot saw is removed only once ``rmdir`` proves it is actually empty --
+    which it is not when something reserved or kept still lives under it, and
+    a directory made after the snapshot was never uploaded so it stays.
 
     Returns ``(changed, undeleted)``. They are different problems and used to
     be one message: the first was never uploaded, the second was uploaded and
@@ -457,6 +469,8 @@ def delete_archived_contents(
             path = root_path / name
             if _reserved_path(path, folder) or path.is_symlink():
                 continue
+            if manifest.get(str(path.relative_to(folder))) != _DIR_ENTRY:
+                continue  # made after the snapshot: the upload never carried it
             with contextlib.suppress(OSError):
                 path.rmdir()  # not empty: something reserved or kept still lives under it
     return changed, undeleted
