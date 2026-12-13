@@ -2359,3 +2359,32 @@ def test_a_failing_status_is_reported_instead_of_read_as_clean(
     (repo,) = repos_of(entry)
     assert "git status failed" in str(repo["error"])
     assert repo["dirty"] is False
+
+
+def test_the_fetch_hint_quotes_the_url_and_the_ref(tmp_path: Path) -> None:
+    """A branch name is the repository's, and the hint is a command to paste.
+
+    Unquoted, `x;touch$IFS/tmp/pwn` -- a name ref format accepts -- makes the
+    hint run a second command instead of fetching a branch.
+    """
+    from gwarchive import gitrepo
+
+    path = make_repo(tmp_path / "tool")
+    name = "x;touch$IFS/tmp/pwn"
+    git(path, "branch", name)
+    cfg = GitConfig(
+        url="https://example.invalid",
+        git="https://g/{owner}/{repo}.git?a=1&b=2",
+        owner="o",
+        token_cmd="true",
+        timeout=5,
+    )
+    run = gitrepo.GitRun(cfg, None, "host", False, True)
+    repo = gitrepo.Repo(path, "tool", path / ".git", False, repo="tool")
+    repo.refs = [gitrepo.Ref(f"refs/heads/{name}", "unknown", "a" * 40, "b" * 40, "refused")]
+
+    (line,) = [hint for hint in gitrepo.hint_lines(repo, run, "g push P1") if " fetch " in hint]
+    url = cfg.push_url("tool")
+    assert shlex.quote(url) in line
+    assert shlex.quote(name) in line
+    assert f" {name}" not in line, line

@@ -1044,7 +1044,10 @@ def hint_lines(repo: Repo, run: GitRun, retry: str) -> list[str]:
         url = run.cfg.push_url(repo.repo)
         for ref in unknown:
             short = ref.ref.removeprefix("refs/heads/").removeprefix("refs/tags/")
-            lines.append(f"git -C {shlex.quote(str(repo.path))} fetch {url} {short}")
+            # The ref is the repository's, and this line is meant to be pasted.
+            lines.append(
+                f"git -C {shlex.quote(str(repo.path))} fetch {shlex.quote(url)} {shlex.quote(short)}"
+            )
     if repo.refused():
         note = "   # overwrites the refused refs" + (", including commits never fetched" if unknown else "")
         lines.append(f"{retry} --force-git{note}")

@@ -96,3 +96,24 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "the fetch hint quotes the branch name it suggests"
+    description: |
+      The way forward for an unknown ref was printed as
+      `git ... fetch <url> <branch>` with the branch name as it is, and a branch
+      name is the repository's to choose: `git check-ref-format` accepts
+      `x;touch$IFS/tmp/pwn`, which the shell then ran as a second command when
+      the hint was pasted. Both the URL and the short ref are quoted now, so
+      the line does one thing whatever the name holds.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
