@@ -390,9 +390,22 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
                     # is still there to retry from -- but chmod only helps when the
                     # obstacle is a permission bit, not a name already taken.
                     if exc.errno in (errno.EEXIST, errno.EISDIR, errno.ENOTDIR):
-                        aside = shlex.quote(str(target))
+                        # The thing in the way can be a FILE where a parent
+                        # directory of the member belongs, not the member itself.
+                        obstacle = next(
+                            (
+                                p
+                                for p in [*reversed(target.parents), target]
+                                if p.is_relative_to(folder)
+                                and p != folder
+                                and os.path.lexists(p)
+                                and not p.is_dir()
+                            ),
+                            target,
+                        )
+                        aside = shlex.quote(str(obstacle))
                         fix = (
-                            f"mv {aside} {shlex.quote(str(target) + '.local')}"
+                            f"mv {aside} {shlex.quote(str(obstacle) + '.local')}"
                             f"   # in the way of the archive's {shlex.quote(info.name)}"
                             " -- move it aside, then retry; the remote copy is untouched"
                         )

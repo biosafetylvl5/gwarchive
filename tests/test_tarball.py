@@ -269,6 +269,28 @@ def test_extraction_replaces_a_symlink_that_points_at_a_directory(tmp_path: Path
     assert (dest / "real" / "keep.txt").read_text() == "not the archive's\n"
 
 
+def test_a_clash_hint_names_the_file_in_the_way_not_the_member(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An archive with no entry for `sub/` itself failed `sub/deep.bin` on the
+    local FILE `sub`, and the hint said to move `sub/deep.bin`, which does not exist."""
+    obj = tmp_path / "a.tar.gz"
+    with tarfile.open(obj, "w:gz") as archive:
+        info = tarfile.TarInfo("sub/deep.bin")
+        info.size = 1
+        archive.addfile(info, io.BytesIO(b"x"))
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "sub").write_text("in the way\n")
+
+    with pytest.raises(typer.Exit):
+        tarball.extract_archive(obj, dest, "tar.gz")
+
+    err = capsys.readouterr().err
+    assert f"mv {dest / 'sub'} {dest / 'sub'}.local" in err
+    assert "deep.bin.local" not in err
+
+
 def test_extraction_unlinks_a_hard_linked_target_before_writing(tmp_path: Path) -> None:
     """A `cp -al` tree hard-links the same file, so writing through the name
     would rewrite a file outside the folder -- which resolve() cannot see.
