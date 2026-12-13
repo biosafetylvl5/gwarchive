@@ -236,6 +236,16 @@ def stall_options(cfg: GitConfig, *, lfs: bool = False) -> list[str]:
     return opts
 
 
+def _subsection(key: str, prefix: str) -> str:
+    """A config key's subsection, as git prints it: between section and variable.
+
+    ``git config --list`` lowercases the section and the variable but keeps the
+    subsection's case, and a subsection may itself hold dots
+    (``filter."a.b".clean``), so the variable is cut from the LAST dot.
+    """
+    return key[len(prefix) : key.rindex(".")]
+
+
 def untrusted_overrides(repo: Repo) -> list[str]:
     """`-c` options that disarm command-valued config the REPOSITORY set.
 
@@ -254,11 +264,15 @@ def untrusted_overrides(repo: Repo) -> list[str]:
     correctly-filtered file modified; a repository selecting that filter from
     its .gitattributes is choosing the user's command, not supplying one.
     """
-    drivers = {
-        key.split(".")[1]
-        for key in repo.local_keys
-        if key.startswith("filter.") and key.rsplit(".", 1)[-1] in ("clean", "smudge", "process")
-    }
+    drivers = sorted(
+        {
+            _subsection(key, "filter.")
+            for key in repo.local_keys
+            if key.startswith("filter.")
+            and key.rindex(".") > len("filter.")
+            and key.rsplit(".", 1)[-1] in ("clean", "smudge", "process")
+        }
+    )
     out: list[str] = []
     for driver in sorted(drivers):
         for kind in ("clean", "smudge", "process"):
@@ -343,11 +357,15 @@ def _read_config(path: Path) -> tuple[dict[str, list[str]], set[str]]:
         if not entry:
             continue
         key, _, value = entry.partition("\n")
-        config.setdefault(key.lower(), []).append(value)
+        # git prints the section and the variable lowercased but keeps the
+        # subsection's case, and a filter driver's name IS its subsection: a
+        # `filter."Evil"` disarmed as `filter.evil` stays armed, since git
+        # compares subsections case-sensitively. Stored as printed.
+        config.setdefault(key, []).append(value)
         # `git config --worktree` (with extensions.worktreeConfig=true) reports
         # its own scope, and it is still the repository's choice, not the user's.
         if scope in ("local", "worktree"):
-            local.add(key.lower())
+            local.add(key)
     return config, local
 
 

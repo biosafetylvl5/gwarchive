@@ -2177,6 +2177,38 @@ def test_a_worktree_scoped_clean_filter_does_not_run_during_dry_run(
     assert not marker.exists(), "a worktree-scoped clean filter ran during --dry-run"
 
 
+def test_a_filter_name_with_capitals_or_dots_is_still_disarmed(
+    archive: Path, alpha: Path, remote: Path, server: Server, tmp_path: Path
+) -> None:
+    """A driver's name is its config subsection, and git compares those exactly.
+
+    `_read_config` lowercased every key, so `[filter "Evil"]` was disarmed as
+    `filter.evil` -- a different subsection, which git left armed -- and the
+    driver was read as `key.split(".")[1]`, so `[filter "a.b"]` was disarmed as
+    `filter.a`, again not the driver. Both clean filters ran during `git status`
+    in pre-flight.
+    """
+    tool = alpha / "src" / "tool"
+    upper = tmp_path / "upper-ran"
+    dotted = tmp_path / "dotted-ran"
+    git(tool, "config", "filter.Evil.clean", f"sh -c 'touch {upper}; cat'")
+    git(tool, "config", "filter.a.b.clean", f"sh -c 'touch {dotted}; cat'")
+    (tool / ".gitattributes").write_text("one filter=Evil\ntwo filter=a.b\n")
+    (tool / "one").write_text("1\n")
+    (tool / "two").write_text("2\n")
+    git(tool, "add", "-A")
+    git(tool, "commit", "-q", "-m", "attrs")
+    (tool / "one").write_text("changed\n")
+    (tool / "two").write_text("changed\n")
+    upper.unlink(missing_ok=True)
+    dotted.unlink(missing_ok=True)
+
+    code, _, err = push_json(archive, remote, "--dry-run")
+    assert code == 0, err
+    assert not upper.exists(), "a capitalised filter driver's clean filter ran during --dry-run"
+    assert not dotted.exists(), "a dotted filter driver's clean filter ran during --dry-run"
+
+
 def test_a_repository_clean_filter_does_not_run_during_a_real_push(
     archive: Path, alpha: Path, remote: Path, server: Server, tmp_path: Path
 ) -> None:

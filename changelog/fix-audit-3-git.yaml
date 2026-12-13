@@ -1,0 +1,28 @@
+bug fix:
+  - title: "a filter driver named with capitals or dots is disarmed again"
+    description: |
+      `_read_config` lowercased every key it recorded as the repository's own,
+      and `untrusted_overrides` read the driver out of `key.split(".")[1]`. A
+      driver's name is its config subsection, and git keeps that case and
+      compares it exactly, while a subsection may itself hold dots: the
+      repository's `[filter "Evil"]` was disarmed as `filter.evil` and
+      `[filter "a.b"]` as `filter.a`, neither of which is a match. Both clean
+      filters stayed armed and ran during `git status` in pre-flight,
+      `--dry-run` included.
+
+      Local keys are now stored as git prints them (section and variable
+      lowercased, subsection preserved), and the driver is cut from the last
+      dot.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
