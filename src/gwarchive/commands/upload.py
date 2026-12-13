@@ -114,17 +114,6 @@ def _listing(names: list[str]) -> str:
     return ", ".join(names[:5]) + more
 
 
-def _offloaded_meanwhile(folder: Path, meta: dict[str, object]) -> bool:
-    """True when another process offloaded `folder` after `meta` was read.
-
-    Both commands build their tombstone from a copy taken before a long rclone
-    transfer. Writing that copy back after an offload finished would drop its
-    offloaded_at and its version index -- and the next push would read the
-    emptied folder as an empty one.
-    """
-    return not meta.get("offloaded_at") and is_offloaded(folder)
-
-
 @app.command()
 def push(
     selector: Selector,
@@ -355,12 +344,11 @@ def push(
                     # `all_remotes` were the same list object, so this write
                     # only persisted the append by accident.
                     meta["remotes"] = all_remotes
-                    if _offloaded_meanwhile(folder, meta):
-                        skip = "offloaded-during-push"
+                    if is_offloaded(folder):
                         break
                     write_tombstone(folder, meta)
 
-        raced = not dry_run and (skip is not None or _offloaded_meanwhile(folder, meta))
+        raced = not dry_run and is_offloaded(folder)
 
         if dry_run:
             pruned = would_prune(existing_meta, dests, all_remotes, retain) if codec else 0
@@ -693,12 +681,11 @@ def offload(
                     # Record each successful copy immediately: if a later remote
                     # fails, the tombstone still knows where the data already is.
                     meta["remotes"] = all_remotes
-                    if _offloaded_meanwhile(folder, meta):
-                        skip = "offloaded-during-offload"
+                    if is_offloaded(folder):
                         break
                     write_tombstone(folder, meta)
 
-            raced = not dry_run and (skip is not None or _offloaded_meanwhile(folder, meta))
+            raced = not dry_run and is_offloaded(folder)
 
             if dry_run:
                 pruned = would_prune(existing_meta, dests, all_remotes, retain) if codec else 0
