@@ -333,7 +333,12 @@ def _vet_member(info: tarfile.TarInfo, folder: Path) -> bool:
 
 
 def extract_archive(path: Path, folder: Path, codec: str) -> int:
-    """Unpack ``path`` into ``folder``. Returns the number of members written.
+    """Unpack ``path`` into ``folder``. Returns the members it accounted for.
+
+    That is every member written plus every one deliberately refused, because
+    callers compare the count with the archive's recorded member count: a
+    refused member did arrive, and counting it as missing made a complete
+    archive from before case-folded reserved names read as truncated.
 
     Vetted and extracted one member at a time, because the stream is not
     seekable. An unsafe or reserved member is dropped with a warning rather
@@ -463,7 +468,7 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
     if refused:
         noun = "member" if refused == 1 else "members"
         warn(f"Skipped {refused} unsafe or reserved {noun} in {path.name}")
-    return written
+    return written + refused
 
 
 def archive_meta_of(meta: dict[str, object] | None) -> dict[str, object] | None:

@@ -146,3 +146,30 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a legacy archive with a refused member restored as incomplete"
+    description: |
+      `extract_archive` returned only the members it wrote, while `pull_archive`
+      compared that with the archive's recorded member count. An archive from
+      before case-folded reserved names can hold `.GWArchive-notes` beside a
+      real file, and its count includes both: restore called the complete
+      object incomplete, died after extracting half of it, and left the folder
+      offloaded over a loss that had not happened.
+
+      The returned count now includes members deliberately refused, so a
+      complete archive accounts for every member and a genuinely short one
+      still fails.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/sync.py
+        - src/gwarchive/tarball.py
+        - tests/test_pull_restore.py
+        - tests/test_tarball.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

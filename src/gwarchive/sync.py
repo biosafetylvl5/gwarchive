@@ -212,22 +212,22 @@ def pull_archive(
                         else f"rclone lsl {remote_root_of(target)}   # this is the only recorded copy"
                     ),
                 )
-        written = tarball.extract_archive(staged, folder, codec)
+        accounted = tarball.extract_archive(staged, folder, codec)
 
     expected = _mint(entry, "member_count")
-    if expected is not None and written != expected:
-        if written < expected:
+    if expected is not None and accounted != expected:
+        if accounted < expected:
             # An object with no recorded sha256 was extracted unverified, and
             # a cut at a block boundary is still a valid stream. Warning here
             # let the caller clear offloaded over members that never arrived.
             raise die(
-                f"{name} restored {written} member(s) but records {expected}: it is incomplete.",
+                f"{name} restored {accounted} member(s) but records {expected}: it is incomplete.",
                 fix=(
                     f"rclone lsl {remote_root_of(target)}"
                     "   # the remote object is incomplete; no local file was removed"
                 ),
             )
-        warn(f"{folder.name}: extracted {written} member(s) but {name} records {expected}")
+        warn(f"{folder.name}: extracted {accounted} member(s) but {name} records {expected}")
     return name
 
 

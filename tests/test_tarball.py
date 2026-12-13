@@ -26,7 +26,7 @@ def test_extraction_refuses_members_that_escape_the_folder(tmp_path: Path) -> No
     dest = tmp_path / "dest"
     dest.mkdir()
 
-    assert tarball.extract_archive(obj, dest, "tar.gz") == 1
+    assert tarball.extract_archive(obj, dest, "tar.gz") == 5
     assert [p.name for p in dest.rglob("*")] == ["good.txt"]
     assert not (tmp_path / "escape.txt").exists()
     assert not (tmp_path / "up.txt").exists()
@@ -47,7 +47,7 @@ def test_extraction_refuses_a_member_under_a_symlinked_subfolder(tmp_path: Path)
     dest.mkdir()
     (dest / "sub").symlink_to("../outside")
 
-    assert tarball.extract_archive(obj, dest, "tar.gz") == 0
+    assert tarball.extract_archive(obj, dest, "tar.gz") == 1
     assert not (tmp_path / "outside" / "x.txt").exists()
 
 
@@ -59,7 +59,7 @@ def test_extraction_drops_reserved_members(tmp_path: Path) -> None:
     dest.mkdir()
     (dest / naming.TOMBSTONE_NAME).write_text('{"keep": "me"}')
 
-    assert tarball.extract_archive(obj, dest, "tar.gz") == 1
+    assert tarball.extract_archive(obj, dest, "tar.gz") == 5
     assert (dest / naming.TOMBSTONE_NAME).read_text() == '{"keep": "me"}'
     assert not (dest / ".gwarchive-other").exists()
 
@@ -80,7 +80,7 @@ def test_extraction_drops_reserved_members_in_any_case(tmp_path: Path) -> None:
     dest.mkdir()
     (dest / naming.TOMBSTONE_NAME).write_text('{"keep": "me"}')
 
-    assert tarball.extract_archive(obj, dest, "tar.gz") == 1
+    assert tarball.extract_archive(obj, dest, "tar.gz") == 4
     assert (dest / naming.TOMBSTONE_NAME).read_text() == '{"keep": "me"}'
     assert sorted(path.name for path in dest.rglob("*")) == [naming.TOMBSTONE_NAME, "good.txt"]
 

@@ -314,6 +314,58 @@ def test_a_short_legacy_archive_never_clears_offloaded(
     assert meta.get("offloaded_at")
 
 
+def test_a_legacy_archive_with_a_refused_member_restores_completely(
+    archive: Path, tmp_path: Path, rclone_local: list[list[str]]
+) -> None:
+    """An archive from before the case-folded reserved-name rule is complete.
+
+    It can hold `.GWArchive-notes` beside a real file, and its recorded member
+    count includes both. `extract_archive` returned only the members written,
+    so the refused one read as missing: restore called the complete object
+    incomplete, died after extracting half of it, and left the folder
+    offloaded over a loss that had not happened.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    remote_project = tmp_path / "remote" / "Project"
+    remote_dir = remote_project / "P0001 Alpha"
+    remote_dir.mkdir(parents=True)
+    name = "P0001 Alpha.20260101-000001.tar.gz"
+    with tarfile.open(remote_project / name, "w:gz") as tar:
+        for member, payload in ((".GWArchive-notes", b"old\n"), ("notes.txt", b"new\n")):
+            info = tarfile.TarInfo(member)
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
+    tombstone.write_tombstone(
+        folder,
+        {
+            "prefix": "P0001",
+            "offloaded_at": "2026-01-01T00:00:00",
+            "remotes": [str(remote_dir)],
+            "archive": {
+                "format": "tar.gz",
+                "keep": 1,
+                "versions": [
+                    {
+                        "name": name,
+                        "format": "tar.gz",
+                        "pushed_at": "2026-01-01T00:00:01",
+                        "member_count": 2,
+                        "remotes": [str(remote_dir)],
+                    }
+                ],
+            },
+        },
+    )
+
+    result = run("restore", "P1", "--yes", "--path", archive)
+
+    assert result.exit_code == 0, result.stderr
+    assert "Skipped 1 unsafe or reserved member" in result.stderr
+    assert (folder / "notes.txt").read_text() == "new\n"
+    assert not tombstone.is_offloaded(folder)
+
+
 def test_delete_keeps_a_directory_created_after_the_snapshot(tmp_path: Path) -> None:
     """The manifest recorded files only, and the delete step removed every empty
     directory it found -- so a directory made during the offload went with the
