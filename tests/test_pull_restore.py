@@ -109,6 +109,24 @@ def as_python_3_11_0(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+def test_pull_asks_rclone_to_bring_empty_directories_back(
+    archive: Path, tmp_path: Path, rclone: Callable[..., list[list[str]]]
+) -> None:
+    """A loose copy is the only path with a directory to carry, and rclone
+    leaves an empty one behind unless told -- so restoring emptied the folder
+    of a directory the remote still had.
+    """
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    remote = tmp_path / "remote"
+
+    result = run("pull", "P1", "--remote", remote, "--no-compress", "--path", archive)
+
+    assert result.exit_code == 0
+    assert calls[0][0] == "copy"
+    assert "--create-empty-src-dirs" in calls[0]
+
+
 def test_restore_checks_the_version_on_every_target_before_fetching(
     archive: Path,
     tmp_path: Path,

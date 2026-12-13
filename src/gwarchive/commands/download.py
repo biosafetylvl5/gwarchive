@@ -299,7 +299,10 @@ def fetch_folders(
                 )
             else:
                 rclone_or_die(
-                    ["copy", src, str(folder), *RCLONE_EXCLUDES],
+                    # --create-empty-src-dirs: a loose copy is the only path that
+                    # can carry a directory with nothing in it, and rclone drops
+                    # those by default, so a restore emptied the folder further.
+                    ["copy", src, str(folder), *RCLONE_EXCLUDES, "--create-empty-src-dirs"],
                     f"{command} {folder.name} from {src}",
                     status=None if as_json else f"{gerund} {folder.name} {symbol('transfer')} local",
                     fix=f"rclone lsd {remote_root_of(src)}",

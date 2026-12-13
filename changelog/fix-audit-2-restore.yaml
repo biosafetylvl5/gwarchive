@@ -103,3 +103,25 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a loose restore left empty directories behind on the remote"
+    description: |
+      The uncompressed copy is the only transfer that can carry a directory
+      with no files in it, and `rclone copy` skips those by default. A folder
+      restored with `--no-compress` came back without its empty directories,
+      even though the remote still had them.
+
+      The copy now passes `--create-empty-src-dirs`, which changes nothing
+      where the remote has no empty directories to bring.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/download.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
