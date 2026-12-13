@@ -1928,3 +1928,30 @@ def test_a_remote_at_or_inside_the_archive_is_refused_before_any_transfer(
             assert "Nothing to do" not in res.stderr
     assert not calls
     assert (folder / "doc.txt").read_text() == "body\n"
+
+
+def test_reusing_a_remote_moves_it_last_so_restore_reads_the_newest_copy(
+    archive: Path, tmp_path: Path, rclone_local: list[list[str]]
+) -> None:
+    """The recorded order is the fallback restore reads: last wins.
+
+    Pushing to A then B, editing, then offloading to A left A first, so
+    restore fetched B -- the copy that predates the edit.
+    """
+    first, second = tmp_path / "a", tmp_path / "b"
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("first\n")
+    assert run("push", "P1", "--no-compress", "--remote", first, "--path", archive).exit_code == 0
+    assert run("push", "P1", "--no-compress", "--remote", second, "--path", archive).exit_code == 0
+
+    (folder / "doc.txt").write_text("second\n")
+    assert run("offload", "P1", "--no-compress", "--remote", first, "--yes", "--path", archive).exit_code == 0
+    remotes = (tombstone.read_tombstone(folder) or {})["remotes"]
+    assert remotes == [
+        f"{second}/Project/P0001 Alpha",
+        f"{first}/Project/P0001 Alpha",
+    ]
+
+    assert run("restore", "P1", "--path", archive).exit_code == 0
+    assert (folder / "doc.txt").read_text() == "second\n"

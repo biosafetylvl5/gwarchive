@@ -262,8 +262,12 @@ def push(
                         status=None if as_json else f"Pushing {folder.name} {symbol('transfer')} {rem}",
                         fix=f"rclone lsd {rem}",
                     )
-                if dest not in all_remotes:
-                    all_remotes.append(dest)
+                # Remove-then-append: a remote this folder already used must
+                # end up LAST, because resolve_fetch_source reads the last
+                # usable entry as the newest copy.
+                if dest in all_remotes:
+                    all_remotes.remove(dest)
+                all_remotes.append(dest)
                 if not dry_run:
                     if entry is not None:
                         # Only the remotes THIS version actually reached, not
@@ -563,8 +567,12 @@ def offload(
                         status=None if as_json else f"Offloading {folder.name} {symbol('transfer')} {rem}",
                         fix=f"rclone lsd {rem}",
                     )
-                if dest not in all_remotes:
-                    all_remotes.append(dest)
+                # Remove-then-append: a remote this folder already used must
+                # end up LAST, because resolve_fetch_source reads the last
+                # usable entry as the newest copy.
+                if dest in all_remotes:
+                    all_remotes.remove(dest)
+                all_remotes.append(dest)
                 if not dry_run:
                     if entry is not None:
                         raw = entry.get("remotes")

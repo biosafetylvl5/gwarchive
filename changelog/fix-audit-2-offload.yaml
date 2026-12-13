@@ -26,3 +26,24 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a re-used remote stayed first in the recorded order, so restore read an older copy"
+    description: |
+      The recorded remote list only ever grew: pushing to `nas:a`, then
+      `nas:b`, then editing and offloading to `nas:a` again left `nas:a`
+      first. `resolve_fetch_source` reads the *last* usable entry as the
+      newest copy, so `restore` fetched `nas:b` -- the copy from before the
+      edit. Both transfer loops now remove the destination before appending
+      it, which puts the remote that just received the data last.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
