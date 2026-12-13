@@ -391,7 +391,7 @@ def require_tombstone(folder: Path, base_path: Path) -> dict[str, object]:
 
 
 # A directory in a manifest: only its presence matters -- the delete step
-# rmdirs it once empty -- and -1 can never be a file's size.
+# removes it once empty -- and -1 can never be a file's size.
 _DIR_ENTRY: tuple[int, int] = (-1, -1)
 
 
