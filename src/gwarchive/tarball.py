@@ -433,8 +433,15 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
                             f"   # in the way of the archive's {shlex.quote(info.name)}"
                             " -- move it aside, then retry; the remote copy is untouched"
                         )
+                    elif exc.errno == errno.ENOSPC:
+                        # A full disk leaves a prefix of the member behind and
+                        # chmod has nothing to do with it.
+                        fix = f"df -h {folder_arg}   # free space, then retry; the remote copy is untouched"
                     else:
                         fix = f"chmod -R u+w {folder_arg}   # then retry; the remote copy is untouched"
+                    if partial is not None:
+                        with contextlib.suppress(OSError):
+                            partial.unlink()
                     raise die(
                         f"Could not unpack {info.name} into {folder.name}: {exc.strerror or exc}",
                         fix=fix,

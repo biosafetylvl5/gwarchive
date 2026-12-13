@@ -50,3 +50,26 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a full disk left a cut-off file behind and told the user to chmod"
+    description: |
+      The `OSError` path in `extract_archive` reported a full disk with the
+      same `chmod -R u+w` hint as a permission problem, and left the prefix
+      tarfile had written sitting in the folder as if it were the member. A
+      retry then found a file already there.
+
+      `ENOSPC` now unlinks the partial file, exactly as the truncated-stream
+      path already did, and says to free space and retry, noting that the
+      remote copy is untouched.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

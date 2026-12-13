@@ -4,6 +4,7 @@ Fixtures live in conftest.py.
 """
 
 import contextlib
+import errno
 import io
 import os
 import shutil
@@ -209,6 +210,35 @@ def test_fallback_extraction_keeps_an_existing_directorys_mode(
 
     assert tarball.extract_archive(obj, dest, "tar.gz") == 1
     assert stat.S_IMODE((dest / "private").stat().st_mode) == 0o700
+
+
+def test_a_full_disk_leaves_no_partial_file_and_says_to_free_space(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """ENOSPC left the prefix tarfile had already written on disk, and the hint
+    said chmod -- which a full disk does not care about.
+    """
+    obj = tmp_path / "full.tar.gz"
+    with tarfile.open(obj, "w:gz") as tar:
+        info = tarfile.TarInfo("big.bin")
+        info.size = 4096
+        tar.addfile(info, io.BytesIO(b"x" * 4096))
+    dest = tmp_path / "dest"
+    dest.mkdir()
+
+    def full_disk(src: object, dst: object, *args: object, **kwargs: object) -> None:
+        dst.write(b"half")  # type: ignore[attr-defined]
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    monkeypatch.setattr(tarfile, "copyfileobj", full_disk)
+
+    with pytest.raises(typer.Exit):
+        tarball.extract_archive(obj, dest, "tar.gz")
+
+    err = capsys.readouterr().err
+    assert list(dest.iterdir()) == []
+    assert "free space" in err
+    assert "chmod" not in err
 
 
 def test_pick_codec_prefers_zstd_and_falls_back_to_gzip(monkeypatch: pytest.MonkeyPatch) -> None:
