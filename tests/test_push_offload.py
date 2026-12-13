@@ -2298,3 +2298,22 @@ def test_push_leaves_the_tombstone_an_offload_rewrote_during_the_git_step(
     assert tombstone.is_offloaded(folder)
     assert not (folder / "doc.txt").exists()
     assert (tombstone.read_tombstone(folder) or {})["remotes"] == [f"nas:other/Project/{folder.name}"]
+
+
+def test_rclone_is_told_not_to_print_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    """$RCLONE_PROGRESS=true makes rclone print its progress block to stdout.
+
+    stdout is the --json document and the dry-run report; a flag beats the
+    environment variable, so every invocation carries it.
+    """
+    seen: list[list[str]] = []
+
+    def _fake_subprocess_run(cmd: Sequence[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", _fake_subprocess_run)
+
+    external.run_rclone(["lsd", "nas:"])
+
+    assert seen == [["rclone", "--progress=false", "lsd", "nas:"]]

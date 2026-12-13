@@ -52,3 +52,22 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "rclone printed its progress block to stdout when the environment asked for it"
+    description: |
+      `RCLONE_PROGRESS=true` in the environment made rclone write its progress
+      block to stdout, where `--json` documents and dry-run reports are read
+      byte for byte. Every rclone invocation now carries `--progress=false`:
+      a flag beats the environment variable.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/external.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

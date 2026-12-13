@@ -168,7 +168,9 @@ def run_rclone(
     without the binary; ``run_zstd``, ``run_pokeget``, ``run_git`` and
     ``run_agent`` are the others.
     """
-    cmd = ["rclone", *args]
+    # A flag, so it beats $RCLONE_PROGRESS: `--json` and --dry-run output must
+    # stay parseable when the environment asks rclone for its progress block.
+    cmd = ["rclone", "--progress=false", *args]
     try:
         return subprocess.run(
             cmd,
