@@ -2119,3 +2119,37 @@ def test_the_loose_copy_asks_rclone_for_empty_directories(
     copy = next(c for c in calls if c[0] == "copy")
     assert "--create-empty-src-dirs" in copy
     assert copy[3:][-len(external.RCLONE_EXCLUDES) :] == external.RCLONE_EXCLUDES
+
+
+def test_push_of_a_category_skips_offloaded_leftovers_and_pushes_the_rest(
+    archive: Path, rclone: Callable[..., list[list[str]]]
+) -> None:
+    """One folder needing a decision stopped the whole category.
+
+    The refusal fired inside the loop, so nothing after the first
+    offloaded-with-leftovers folder was backed up, and no JSON was printed.
+    """
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    run("create", "P", "Beta", "--path", archive)
+    alpha = archive / "Project" / "P0001 Alpha"
+    (alpha / "doc.txt").write_text("leftover\n")
+    (archive / "Project" / "P0002 Beta" / "doc.txt").write_text("beta\n")
+    tombstone.write_tombstone(
+        alpha,
+        {
+            "prefix": "P0001",
+            "offloaded_at": "2026-01-01T00:00:00",
+            "file_count": 4,
+            "remotes": [f"nas:archive/Project/{alpha.name}"],
+        },
+    )
+
+    res = run("push", "P", "--no-compress", "--remote", "nas:archive", "--json", "--path", archive)
+    assert res.exit_code == 1
+    assert "P0001 Alpha: skipped -- offloaded" in res.stderr
+    entries = json.loads(res.stdout)
+    assert [e.get("skipped") for e in entries] == ["leftovers", None]
+    assert entries[1]["folder"].endswith("P0002 Beta")
+    assert [c[2] for c in calls] == ["nas:archive/Project/P0002 Beta"]
+    assert (alpha / "doc.txt").exists()

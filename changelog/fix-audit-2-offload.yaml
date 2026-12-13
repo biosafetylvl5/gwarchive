@@ -95,3 +95,27 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "one folder holding offload leftovers stopped a whole category push, with no output at all"
+    description: |
+      push refused at the first folder that was offloaded and still held local
+      files. Named alone that refusal is right, but in a category sweep it
+      stopped every folder after it from being backed up and skipped the JSON
+      document entirely, so a caller parsing stdout got a parse error.
+
+      In a batch the folder is now warned about, listed as
+      `"skipped": "leftovers"` and left alone, the rest of the category is
+      pushed, and the run exits 1 after printing its JSON. Naming that one
+      folder still refuses with both ways forward.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

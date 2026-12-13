@@ -182,16 +182,37 @@ def push(
                 recorded = existing_meta.get("file_count")
                 partial = isinstance(recorded, int) and file_count < recorded
                 ref = folder_prefix(folder.name) or shown
+                retry = f"{program()} restore {ref}" + ("" if partial else " --keep-local")
+                fix = retry + (
+                    "   # fewer files than were offloaded: fetch the archive"
+                    if partial
+                    else "   # keep these files as the live copy"
+                )
+                if len(targets) > 1:
+                    # What to do here is the user's call, and one folder's call
+                    # must not stop the rest of the category being backed up.
+                    warn(
+                        f"{shown}: skipped -- offloaded, but holds {plural(file_count, 'local file')} "
+                        f"not reflected on the remote; {retry}"
+                    )
+                    hard_exit = True
+                    results.append(
+                        {
+                            "folder": shown,
+                            "prefix": folder_prefix(folder.name),
+                            "category": cat_name,
+                            "skipped": "leftovers",
+                            "git": None,
+                            "dry_run": dry_run,
+                        }
+                    )
+                    continue
                 raise die(
                     f"{shown} is offloaded but holds {plural(file_count, 'local file')} not reflected "
                     "on the remote.\n"
                     "Either it was pulled and then edited, or an earlier offload's delete step was "
                     "interrupted and these are its leftovers.",
-                    fix=(
-                        f"{program()} restore {ref}   # fewer files than were offloaded: fetch the archive"
-                        if partial
-                        else f"{program()} restore {ref} --keep-local   # keep these files as the live copy"
-                    ),
+                    fix=fix,
                 )
             # A clean tombstone has no local bytes to back up. Pushing it would
             # also overwrite the recorded size/file_count with zeros.
