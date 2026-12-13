@@ -142,7 +142,9 @@ def resolve_prefix(prefix: str, base_path: Path, quiet: bool = False) -> Path | 
             for match in matches:
                 listing.append(f"\n{display(match, base_path)}")
             error(listing)
-            hint(f'{program()} rename {normalized} "New name"')
+            # Not `rename`: it resolves the same ambiguous prefix and fails
+            # again, and it keeps the prefix, so it cannot tell the two apart.
+            hint(f"{program()} verify")
         return None
     return matches[0]
 

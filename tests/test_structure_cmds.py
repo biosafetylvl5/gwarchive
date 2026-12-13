@@ -217,3 +217,14 @@ def test_a_folder_spelled_differently_is_not_its_own_rival(
     result = run("create", "P", "Café", "--path", archive)
     assert result.exit_code == 0, result.stderr
     assert made[0].is_dir()
+
+
+def test_the_ambiguous_prefix_hint_names_a_command_that_can_help(archive: Path, duplicates: None) -> None:
+    """The hint was `rename A0001 "New name"`, which resolves the same
+    ambiguous prefix and fails again -- and rename keeps the prefix, so it
+    could never separate the two folders anyway.
+    """
+    result = run("mksub", "A1", "Notes", "--path", archive)
+    assert result.exit_code == 1
+    assert " verify" in result.stderr
+    assert "rename" not in result.stderr

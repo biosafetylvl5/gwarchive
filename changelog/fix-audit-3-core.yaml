@@ -72,3 +72,23 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "the ambiguous-prefix hint suggests a command that actually works"
+    description: |
+      Two folders sharing a prefix were reported with the remedy `rename
+      A0001 "New name"`, which resolves the same ambiguous prefix and fails
+      the same way before renaming anything -- and `rename` keeps the prefix,
+      so it could never separate them. The hint now points at `verify`, which
+      reports which of the two is keeping the number.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/paths.py
+        - tests/test_structure_cmds.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
