@@ -293,7 +293,9 @@ def push(
                     if staged is not None:
                         args = ["copyto", str(staged), remote_archive_object(dest, staged.name)]
                     else:
-                        args = ["copy", str(folder), dest, *RCLONE_EXCLUDES]
+                        # Empty directories are part of what was archived;
+                        # without this rclone's mirror drops them silently.
+                        args = ["copy", str(folder), dest, "--create-empty-src-dirs", *RCLONE_EXCLUDES]
                     rclone_or_die(
                         args,
                         f"push {folder.name} to {dest}",
@@ -615,7 +617,9 @@ def offload(
                     if staged is not None:
                         args = ["copyto", str(staged), remote_archive_object(dest, staged.name)]
                     else:
-                        args = ["copy", str(folder), dest, *RCLONE_EXCLUDES]
+                        # Empty directories are part of what was archived;
+                        # without this rclone's mirror drops them silently.
+                        args = ["copy", str(folder), dest, "--create-empty-src-dirs", *RCLONE_EXCLUDES]
                     rclone_or_die(
                         args,
                         f"offload {folder.name} to {dest}",

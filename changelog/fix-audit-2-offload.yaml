@@ -75,3 +75,23 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "the per-file copy dropped empty directories, so a restore brought back a folder without them"
+    description: |
+      An uncompressed push or offload mirrors the folder with `rclone copy`,
+      which copies files and the directories that hold them. A directory with
+      no files in it -- one the user made on purpose -- never travelled, and
+      restore rebuilt the folder without it. Both copies now pass
+      `--create-empty-src-dirs`; the exclude rules still apply.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

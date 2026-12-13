@@ -235,7 +235,13 @@ def test_push_invokes_rclone_copy_and_writes_metadata(
     # Assert rclone was invoked with copy and --exclude
     assert len(calls) == 1
     folder_str = str(archive / "Project" / "P0001 Alpha")
-    assert calls[0] == ["copy", folder_str, "nas:archive/Project/P0001 Alpha", *external.RCLONE_EXCLUDES]
+    assert calls[0] == [
+        "copy",
+        folder_str,
+        "nas:archive/Project/P0001 Alpha",
+        "--create-empty-src-dirs",
+        *external.RCLONE_EXCLUDES,
+    ]
 
     # Local file is still there (push is non-destructive)
     assert doc.exists()
@@ -489,7 +495,13 @@ def test_sync_dot_selector_records_the_real_folder(
     res = run("push", ".", "--remote", "nas:archive", "--no-compress", "--path", archive)
     assert res.exit_code == 0
 
-    assert calls[0] == ["copy", str(folder), "nas:archive/Project/P0001 Alpha", *external.RCLONE_EXCLUDES]
+    assert calls[0] == [
+        "copy",
+        str(folder),
+        "nas:archive/Project/P0001 Alpha",
+        "--create-empty-src-dirs",
+        *external.RCLONE_EXCLUDES,
+    ]
     meta = tombstone.read_tombstone(folder)
     assert meta is not None
     assert meta["prefix"] == "P0001"
@@ -770,7 +782,8 @@ def test_the_mirror_excludes_the_same_namespace_the_archive_does(
 
     assert run("push", "P1", "--no-compress", "--remote", remote, "--path", archive).exit_code == 0
     assert calls[0][0] == "copy"
-    assert calls[0][3:] == external.RCLONE_EXCLUDES
+    assert calls[0][3] == "--create-empty-src-dirs"
+    assert calls[0][4:] == external.RCLONE_EXCLUDES
 
 
 def test_no_compress_copies_files_and_records_no_archive(
@@ -2084,3 +2097,25 @@ def test_offload_leaves_the_tombstone_a_second_offload_wrote_mid_copy(
     assert tombstone.is_offloaded(folder)
     assert not (folder / "doc.txt").exists()
     assert (tombstone.read_tombstone(folder) or {})["remotes"] == [f"nas:other/Project/{folder.name}"]
+
+
+@pytest.mark.parametrize("command", ["push", "offload"])
+def test_the_loose_copy_asks_rclone_for_empty_directories(
+    archive: Path, rclone: Callable[..., list[list[str]]], command: str
+) -> None:
+    """A directory that holds no files is still archive content.
+
+    Without the flag rclone's per-file mirror skips it, so a restore brought
+    back a folder that had lost every empty directory the user made.
+    """
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+    (folder / "empty").mkdir()
+
+    res = run(command, "P1", "--no-compress", "--remote", "nas:archive", "--yes", "--path", archive)
+    assert res.exit_code == 0
+    copy = next(c for c in calls if c[0] == "copy")
+    assert "--create-empty-src-dirs" in copy
+    assert copy[3:][-len(external.RCLONE_EXCLUDES) :] == external.RCLONE_EXCLUDES
