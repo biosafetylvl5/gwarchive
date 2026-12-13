@@ -847,6 +847,26 @@ def preflight(
                     f"git -C {shlex.quote(str(repo.path))} config --unset {key}" for key in redirects
                 ]
                 continue
+            # `git -c key=value` splits the pair at the FIRST `=`, so a key
+            # whose subsection holds one cannot be addressed: the blanking
+            # `-c filter.x=y.clean=` lands on `filter.x` with value
+            # `y.clean=`, and the repository's `filter.x=y.clean` -- a driver
+            # name .gitattributes can select -- stays armed for `git status`
+            # and the --wip add alike.
+            ambiguous = sorted(
+                key
+                for key in repo.local_keys
+                if key.rindex(".") > key.index(".") and "=" in key[key.index(".") + 1 : key.rindex(".")]
+            )
+            if ambiguous:
+                repo.error = (
+                    f"the repository sets {', '.join(ambiguous)}, whose subsection contains '=', "
+                    "so git cannot blank the command it names"
+                )
+                repo.fixes += [
+                    f"git -C {shlex.quote(str(repo.path))} config --unset {key}" for key in ambiguous
+                ]
+                continue
             local_http = sorted(key for key in repo.local_keys if key.startswith("http."))
             if local_http:
                 # `http.cookieFile` and `http.saveCookies` are URL-scoped: the

@@ -164,3 +164,27 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a filter driver named with an equals sign stayed armed during the dry run"
+    description: |
+      `git -c key=value` splits the pair at the FIRST `=`, so the blanking
+      `-c filter.x=y.clean=` landed on key `filter.x` with value `y.clean=`.
+      The repository's own `filter.x=y.clean` -- a driver name .gitattributes
+      can select -- stayed armed, and its program ran during `git status` in
+      pre-flight, `--dry-run` included. The same escape covered
+      `lfs.extension.<n>`, `lfs.customtransfer.<n>` and `hook.<n>`.
+
+      Pre-flight now refuses a repository whose local config has any key with a
+      subsection holding `=`, naming each one and the command that removes it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

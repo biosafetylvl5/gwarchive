@@ -2574,6 +2574,37 @@ def test_a_repository_cannot_write_a_cookie_jar(
     assert server.repos == {}, "the refusal came after the server had been touched"
 
 
+def test_a_driver_named_with_an_equals_sign_is_refused(
+    archive: Path, alpha: Path, remote: Path, server: Server, tmp_path: Path
+) -> None:
+    """`git -c key=value` splits the pair at the FIRST `=`.
+
+    So `-c filter.x=y.clean=` set key `filter.x` to value `y.clean=` and left
+    the repository's `filter.x=y.clean` -- a driver name `.gitattributes` can
+    select -- armed. Its clean filter ran during pre-flight `git status` and
+    the --dry-run exited 0, though AGENTS.md calls that run read-only.
+    """
+    tool = alpha / "src" / "tool"
+    marker = tmp_path / "MARKER"
+    git(tool, "config", "filter.x=y.clean", f"sh -c 'touch {marker}; cat'")
+    (tool / ".gitattributes").write_text("* filter=x=y\n")
+    git(tool, "add", "-A")
+    git(tool, "commit", "-q", "-m", "attrs")
+    (tool / "README").write_text("changed\n")
+    # `git add` above ran the filter itself, which is expected and is not what
+    # this is about. Clear it so only the run under test can recreate it.
+    marker.unlink(missing_ok=True)
+
+    code, (entry,), err = push_json(archive, remote, "--dry-run")
+
+    assert code == 1, err
+    (repo,) = repos_of(entry)
+    assert "filter.x=y.clean" in str(repo["error"])
+    assert "config --unset filter.x=y.clean" in err
+    assert not marker.exists(), "the repository's clean filter ran during --dry-run"
+    assert server.repos == {}, "the refusal came after the server had been touched"
+
+
 def test_a_required_clean_filter_does_not_make_status_fail(
     archive: Path, alpha: Path, remote: Path, server: Server
 ) -> None:
