@@ -2324,8 +2324,11 @@ def test_a_filter_name_with_capitals_or_dots_is_still_disarmed(
     (tool / "two").write_text("2\n")
     git(tool, "add", "-A")
     git(tool, "commit", "-q", "-m", "attrs")
-    (tool / "one").write_text("changed\n")
-    (tool / "two").write_text("changed\n")
+    # Same length on purpose: with a size change `git status` calls the file
+    # modified from its stat alone and never hashes it, so the clean filter
+    # would not be consulted either way and this would prove nothing.
+    (tool / "one").write_text("9\n")
+    (tool / "two").write_text("8\n")
     upper.unlink(missing_ok=True)
     dotted.unlink(missing_ok=True)
 
