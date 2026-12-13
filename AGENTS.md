@@ -274,8 +274,11 @@ Three rules the command keeps, each of which has already been broken once:
   a bare name re-resolves inside a directory the agent can write; and
   `shutil.which` returns the PATH entry that matched, so a relative one —
   `bin`, `.`, an empty element — resolves against a cwd that is the folder
-  itself whenever `g agent` is run from inside it. A `command` that is its own
-  relative path (`./tool`) is refused for the same reason.
+  itself whenever `g agent` is run from inside it. Absolute entries inside the
+  archive are dropped too — `uv run` or a venv puts `<folder>/.venv/bin` first —
+  and the child gets that filtered PATH unless the profile sets its own, so
+  its `#!/usr/bin/env` lookups cannot land in the folder either. A `command`
+  that is its own relative path (`./tool`) is refused for the same reason.
 
 `gwarchive` is deliberately absent from `allowedPackages`: it resolves
 `GWARCHIVE_BASE` first, so every scanning command dies inside the sandbox.
