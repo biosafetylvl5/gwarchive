@@ -353,7 +353,7 @@ def test_env_reaches_the_agent_expanded(
     access(folder, 'profile = "sharing"\n')
     run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     run("agent", "P0001", "--path", archive)
-    assert launches[0]["env"] == {"PROJECT": "P0001"}
+    assert launches[0]["env"]["PROJECT"] == "P0001"
 
 
 def test_exec_false_is_honoured(
@@ -458,6 +458,40 @@ def test_a_planted_binary_in_the_folder_does_not_win(
     resolved = Path(launches[0]["argv"][0])
     assert resolved == (real / "mytool").resolve(), resolved
     assert not resolved.is_relative_to(folder.resolve()), resolved
+
+
+def test_a_planted_binary_in_an_in_archive_path_entry_does_not_win(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    launches: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """`uv run`, a venv or direnv put `<folder>/.venv/bin` FIRST on PATH.
+
+    That entry is absolute and inside the folder, so the relative-entry rule
+    above never sees it, and the folder is writable by the agent about to run.
+    The entry is dropped, and the child is handed the filtered PATH because it
+    starts in the folder: an unfiltered one lets its own `#!/usr/bin/env sh`
+    wrappers resolve from a `bin`, `.` or in-archive entry.
+    """
+    real = tmp_path / "realbin"
+    real.mkdir()
+    (real / "mytool").write_text("#!/bin/sh\necho real\n")
+    (real / "mytool").chmod(0o755)
+    planted = folder / ".venv" / "bin"
+    planted.mkdir(parents=True)
+    (planted / "mytool").write_text("#!/bin/sh\necho planted\n")
+    (planted / "mytool").chmod(0o755)
+    user_config.write_text('default = "t"\n\n[profile.t]\ncommand = ["mytool"]\n', encoding="utf-8")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(planted), "bin", str(real)]))
+    monkeypatch.chdir(folder)
+    run("agent", "P0001", "--path", archive)
+    assert Path(launches[0]["argv"][0]) == (real / "mytool").resolve()
+    handed = launches[0]["env"]["PATH"].split(os.pathsep)
+    assert all(os.path.isabs(entry) for entry in handed), handed
+    assert not any(Path(entry).resolve().is_relative_to(archive.resolve()) for entry in handed), handed
 
 
 def test_a_relative_command_path_is_refused(

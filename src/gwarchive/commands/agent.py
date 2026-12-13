@@ -448,12 +448,19 @@ def agent(
             code=2,
             fix=f"give an absolute path, or a bare name found on PATH, in {agentconf.user_config_path()}",
         )
-    # Search ONLY absolute PATH entries. A bare name would otherwise be looked
-    # up again by exec after run_agent chdirs into the folder, where a planted
-    # binary wins; and `which()` returns the entry that matched, so a relative
-    # one -- `bin`, `.`, an empty element -- would be handed back pointing
-    # inside that folder for us to resolve into an absolute path.
-    search = [entry for entry in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(entry)]
+    # Search ONLY absolute PATH entries that are outside the archive. A bare
+    # name would otherwise be looked up again by exec after run_agent chdirs
+    # into the folder, where a planted binary wins; `which()` returns the
+    # entry that matched, so a relative one -- `bin`, `.`, an empty element --
+    # would be handed back pointing inside that folder for us to resolve; and
+    # an ABSOLUTE one can be inside it too, because `uv run`, a venv or direnv
+    # put `<folder>/.venv/bin` at the front, in a directory the agent writes.
+    raw_path = os.environ.get("PATH")
+    search = [
+        entry
+        for entry in (raw_path or "").split(os.pathsep)
+        if os.path.isabs(entry) and parts_below(Path(entry).resolve(), base_path) is None
+    ]
     resolved = None
     if search or os.path.isabs(argv[0]):
         # An absolute argv[0] is checked directly and never consults `path`,
@@ -497,7 +504,16 @@ def agent(
     # because by default this replaces the process and nothing below it runs:
     # with `exec`, the typer.Exit is unreachable, and it is only reached by a
     # profile that set `exec = false`, which wants its exit code honoured.
-    raise typer.Exit(external.run_agent(argv, environment, folder, chosen.replace_process))
+    launch_env = dict(environment)
+    # The child starts in the folder, so an unfiltered PATH lets its own
+    # `#!/usr/bin/env sh` wrappers resolve `sh` from a `bin`, `.` or in-archive
+    # entry -- the planted binary this command just refused to launch. A
+    # profile that sets PATH itself is trusted: it is an executable key and
+    # names what runs. Kept out of `environment`, which --json prints as the
+    # profile's own env.
+    if raw_path is not None:
+        launch_env.setdefault("PATH", os.pathsep.join(search))
+    raise typer.Exit(external.run_agent(argv, launch_env, folder, chosen.replace_process))
 
 
 # ---------------------------------------------------------------------------

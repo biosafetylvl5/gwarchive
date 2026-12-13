@@ -1,0 +1,29 @@
+bug fix:
+  - title: "agent launches a planted binary from an absolute PATH entry inside the folder"
+    description: |
+      The search dropped relative PATH entries, so a `bin` or `.` element
+      could no longer resolve against the folder that `run_agent` chdirs
+      into. An ABSOLUTE one still could: `uv run`, a venv or direnv
+      put `<folder>/.venv/bin` at the front of PATH, in a directory the
+      agent about to launch can write, so a binary planted there won and was
+      executed as the user, outside the sandbox.
+
+      A PATH entry that resolves inside the archive is now dropped as well as
+      a relative one. The half that made the filter worth anything: the child
+      is handed the filtered PATH too, because it starts in the folder and
+      would otherwise resolve the `sh` of its own `#!/usr/bin/env sh` wrappers
+      from a `bin`, `.` or in-archive entry. A profile that sets PATH itself
+      keeps it, since `env` is an executable key.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
