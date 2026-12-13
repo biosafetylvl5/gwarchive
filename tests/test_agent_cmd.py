@@ -585,6 +585,31 @@ def test_a_path_selector_works_as_the_help_promises(
     assert launches[0]["cwd"] == folder
 
 
+def test_a_path_selector_keeps_the_on_disk_case(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """macOS returns the TYPED case from resolve(), so `P0001 ALPHA` was its own folder.
+
+    Nothing keyed on a string agreed with it: the approvals store is keyed by
+    absolute path, so deleting the config of an approved folder read as
+    `absent` -- a blank slate -- and launched, and every placeholder saw the
+    typo. Both symptoms of one cause, so the folder is spelled as the disk
+    spells it.
+    """
+    typed = folder.with_name(folder.name.upper())
+    if not typed.exists():
+        pytest.skip("case-sensitive filesystem")
+    planned = plan("agent", str(typed), "--path", archive)
+    assert Path(planned["folder"]).name == folder.name
+    access(folder, 'profile = "plain"\n')
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
+    (folder / ".access.toml").unlink()
+    result = run("agent", str(typed), "--path", archive)
+    assert result.exit_code == 2
+    assert "gone or unreadable" in result.output
+    assert launches == []
+
+
 def test_a_missed_selector_reports_once(archive: Path, user_config: Path) -> None:
     """Two messages in different words for one typo is one too many."""
     result = run("agent", "P9999", "--path", archive)

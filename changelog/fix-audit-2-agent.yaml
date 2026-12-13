@@ -27,3 +27,27 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a path selector typed in another case bypassed the approval record"
+    description: |
+      On a case-insensitive filesystem `resolve()` returns the case it was
+      asked for, so `g agent ".../Project/P0001 ALPHA"` resolved to a Path the
+      OS accepted and every string-keyed lookup disagreed with. Approvals are
+      keyed by absolute path: a folder whose config had been deleted read as
+      `absent` instead of `revoked`, which is a blank slate, so it launched --
+      and `{name}` carried the typo into argv and the environment.
+
+      The folder name now comes from the directory entry whose inode matches,
+      so the on-disk spelling is used everywhere downstream.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

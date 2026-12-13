@@ -124,12 +124,39 @@ def _names_a_folder(parts: tuple[str, ...] | None) -> bool:
     )
 
 
+def _on_disk_name(directory: Path, name: str) -> str:
+    """The spelling the filesystem actually holds for `name` in `directory`.
+
+    macOS returns the case it was ASKED for from `resolve()`, so a selector
+    typed `P0001 ALPHA` built a Path the OS accepted and every string-keyed
+    lookup disagreed with: approvals are keyed by absolute path, so a
+    `revoked` folder read as `absent` -- a blank slate -- and launched, and
+    `{name}` carried the typo. Matched by inode, like `parts_below`, and left
+    alone when the directory cannot be listed.
+    """
+    target = directory / name
+    try:
+        stat = target.stat()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                try:
+                    if os.path.samestat(entry.stat(), stat):
+                        return entry.name
+                except OSError:
+                    continue
+    except OSError:
+        return name
+    return name
+
+
 def _folder_from_parts(parts: tuple[str, ...], base_path: Path) -> tuple[Path, str]:
     """The archive folder those path components sit in, refusing anything else.
 
     Any two components under the root used to pass, so `Project/scratch/y` and
     `.gwarchive-cache/x/y` both resolved to a "folder" with `{id}` set to a
     directory name. A folder here is a NUMBERED folder; nothing else is one.
+    The name is taken from the directory entry rather than from what was
+    typed; see `_on_disk_name`.
     """
     if not _names_a_folder(parts):
         raise die(
@@ -137,7 +164,8 @@ def _folder_from_parts(parts: tuple[str, ...], base_path: Path) -> tuple[Path, s
             code=2,
             fix=f"name one: {program()} agent P0104",
         )
-    return base_path / parts[0] / parts[1], parts[0]
+    category = base_path / parts[0]
+    return category / _on_disk_name(category, parts[1]), parts[0]
 
 
 def _shared_paths(selectors: list[str] | None, base_path: Path) -> list[str]:
