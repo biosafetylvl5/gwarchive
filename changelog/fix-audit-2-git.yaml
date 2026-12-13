@@ -48,3 +48,26 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a repository can no longer redirect the address git talks to"
+    description: |
+      `url.<base>.insteadOf` and `url.<base>.pushInsteadOf` in the repository's
+      own config rewrite the URL git is handed, and nothing refused them:
+      `ls-remote`, `push` and the read-back all reached whatever the repository
+      named, so `offload` could trust a copy on a server it never contacted --
+      and delete a folder whose real copy is somewhere else.
+
+      Pre-flight now refuses a repository whose local config sets any `url.*`
+      key, naming the key and the command that removes it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

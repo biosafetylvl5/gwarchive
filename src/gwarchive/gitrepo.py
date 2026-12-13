@@ -747,6 +747,20 @@ def preflight(
         for repo in fg.active():
             if repo.error:
                 continue
+            rewrites = sorted(key for key in repo.local_keys if key.startswith("url."))
+            if rewrites:
+                # `url.<base>.insteadOf` rewrites the address git hands the
+                # remote, and the repository chose it: ls-remote, push and
+                # read-back alike would reach whatever it names, so offload
+                # would trust a copy that is not on the server.
+                repo.error = (
+                    f"the repository sets {', '.join(rewrites)}, which rewrites the address git "
+                    "talks to, so the server copy cannot be trusted"
+                )
+                repo.fixes += [
+                    f"git -C {shlex.quote(str(repo.path))} config --unset {key}" for key in rewrites
+                ]
+                continue
             if not check_server(repo, fg, forge_):
                 continue
             server = _ls_remote(run, repo) if repo.exists else {}

@@ -2302,3 +2302,22 @@ def test_a_repository_cannot_choose_a_gitproxy_program(tmp_path: Path) -> None:
     assert proc.returncode != 0
     assert "not allowed" in proc.stderr, proc.stderr
     assert not marker.exists(), "a repository's gitProxy program ran during ls-remote"
+
+
+def test_a_repository_cannot_rewrite_the_address_git_talks_to(
+    archive: Path, alpha: Path, remote: Path, server: Server
+) -> None:
+    """`url.<base>.insteadOf` rewrites ls-remote, push and read-back alike.
+
+    Every one of them would reach whatever the repository named instead of the
+    git server, and offload would then trust a copy that is not there.
+    """
+    tool = alpha / "src" / "tool"
+    git(tool, "config", "url.https://mirror.invalid/.insteadOf", "https://unused.invalid/")
+
+    code, (entry,), err = push_json(archive, remote, "--dry-run")
+    assert code == 1, err
+    (repo,) = repos_of(entry)
+    assert "url.https://mirror.invalid/.insteadof" in str(repo["error"])
+    assert "config --unset url.https://mirror.invalid/.insteadof" in err
+    assert server.repos == {}, "the refusal came after the server had been touched"
