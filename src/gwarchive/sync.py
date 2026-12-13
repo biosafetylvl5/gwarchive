@@ -67,7 +67,6 @@ from gwarchive.tarball import (
     archive_versions,
     file_sha256,
     remote_archive_object,
-    select_version,
 )
 from gwarchive.tombstone import (
     _mint,
@@ -161,7 +160,7 @@ def pull_archive(
     src_dir: str,
     folder: Path,
     arch: dict[str, object],
-    spec: str | None,
+    entry: dict[str, object],
     *,
     verb: str,
     gerund: str,
@@ -169,13 +168,16 @@ def pull_archive(
 ) -> str:
     """Fetch one recorded object and unpack it into folder. Returns its name.
 
+    ``entry`` is the version the caller already chose -- the whole batch's
+    versions are picked before any fetch starts -- and ``arch`` is only here
+    for the list of siblings an older copy can be suggested from.
+
     The checksum is verified before anything touches the folder, so a corrupt
     or truncated object leaves an offloaded folder as a clean tombstone rather
     than half-overwritten -- and the remote copy is still there to retry, or to
     fall back from with --version 2.
     """
     versions = archive_versions(arch)
-    entry = select_version(arch, spec)
     name = _mstr(entry, "name")
     # The copy behind this one, if --keep left one, is what a bad object falls
     # back to. Only worth suggesting when it actually exists.

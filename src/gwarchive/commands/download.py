@@ -296,8 +296,11 @@ def fetch_folders(
                     warn(f"{shown} holds local files that would be overwritten")
         else:
             if arch:
+                # Chosen in the prepared loop above whenever arch is set and
+                # the folder is not skipped.
+                assert version_entry is not None
                 fetched = pull_archive(
-                    src, folder, arch, version, verb=command, gerund=gerund, as_json=as_json
+                    src, folder, arch, version_entry, verb=command, gerund=gerund, as_json=as_json
                 )
             else:
                 rclone_or_die(
