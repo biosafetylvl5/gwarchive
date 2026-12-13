@@ -2153,3 +2153,33 @@ def test_push_of_a_category_skips_offloaded_leftovers_and_pushes_the_rest(
     assert entries[1]["folder"].endswith("P0002 Beta")
     assert [c[2] for c in calls] == ["nas:archive/Project/P0002 Beta"]
     assert (alpha / "doc.txt").exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root unlinks from a read-only directory")
+def test_offload_does_not_call_a_file_it_could_not_delete_unuploaded(
+    archive: Path, rclone: Callable[..., list[list[str]]]
+) -> None:
+    """The upload carried every one of those bytes; only the unlink failed.
+
+    Reporting it as "changed or appeared after packing, unuploaded" points at
+    the uploader and hides the actual cause, and leaves a script no way to
+    tell the two leftovers apart.
+    """
+    rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    locked = folder / "sub"
+    locked.mkdir()
+    (locked / "stuck.txt").write_text("stay put\n")
+
+    locked.chmod(0o555)
+    try:
+        res = run("offload", "P1", "--remote", "nas:archive", "--yes", "--json", "--path", archive)
+    finally:
+        locked.chmod(0o755)
+
+    assert res.exit_code == 0
+    (entry,) = json.loads(res.stdout)
+    assert entry["leftover"] == ["sub/stuck.txt"]
+    assert "uploaded, but could not be deleted locally" in res.stderr
+    assert "unuploaded" not in res.stderr

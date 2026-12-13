@@ -400,7 +400,9 @@ def snapshot_manifest(folder: Path) -> dict[str, tuple[int, int]]:
     return manifest
 
 
-def delete_archived_contents(folder: Path, manifest: dict[str, tuple[int, int]]) -> list[str]:
+def delete_archived_contents(
+    folder: Path, manifest: dict[str, tuple[int, int]]
+) -> tuple[list[str], list[str]]:
     """Delete what the manifest says was captured and is still unchanged.
 
     Bottom-up and never ``rmtree``: a reserved path is skipped at ANY depth
@@ -408,8 +410,13 @@ def delete_archived_contents(folder: Path, manifest: dict[str, tuple[int, int]])
     left behind and reported rather than guessed about, and a directory is
     removed only once ``rmdir`` proves it is actually empty -- which it is not
     when something reserved or kept still lives under it.
+
+    Returns ``(changed, undeleted)``. They are different problems and used to
+    be one message: the first was never uploaded, the second was uploaded and
+    only the local copy could not go.
     """
-    kept: list[str] = []
+    changed: list[str] = []
+    undeleted: list[str] = []
     for root, dirs, files in os.walk(folder, topdown=False, followlinks=False):
         root_path = Path(root)
         for name in files:
@@ -422,7 +429,7 @@ def delete_archived_contents(folder: Path, manifest: dict[str, tuple[int, int]])
             except OSError:
                 continue
             if manifest.get(rel) != (st.st_size, st.st_mtime_ns):
-                kept.append(rel)
+                changed.append(rel)
                 continue
             try:
                 path.unlink()
@@ -432,14 +439,14 @@ def delete_archived_contents(folder: Path, manifest: dict[str, tuple[int, int]])
                 # Read-only parent, a busy mount, a filesystem that refuses deletes:
                 # the tombstone already says offloaded, so report it as what
                 # stayed local rather than undoing the rest of the batch.
-                kept.append(rel)
+                undeleted.append(rel)
         for name in dirs:
             path = root_path / name
             if _reserved_path(path, folder) or path.is_symlink():
                 continue
             with contextlib.suppress(OSError):
                 path.rmdir()  # not empty: something reserved or kept still lives under it
-    return kept
+    return changed, undeleted
 
 
 def overwrite_summary(entries: Sequence[tuple[Path, int]], base_path: Path) -> Text:

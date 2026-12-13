@@ -119,3 +119,28 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "files the filesystem refused to delete were reported as never uploaded"
+    description: |
+      The delete step's two outcomes came back as one list and one message.
+      A file whose bytes changed or appeared after the snapshot really was
+      never uploaded; a file the filesystem refused to unlink -- a read-only
+      parent, a busy mount -- was uploaded and only its local copy stayed.
+      Both were reported as "changed or appeared after packing, unuploaded",
+      which sent the reader looking at the wrong end of the copy.
+
+      They are separate warnings now, and each offload's JSON result carries a
+      `leftover` list naming every path that stayed behind.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/sync.py
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

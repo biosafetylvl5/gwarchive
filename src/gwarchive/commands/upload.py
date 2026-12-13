@@ -108,6 +108,12 @@ def _unsupported_member_report(folder: Path, base_path: Path, bad: list[Path]) -
     return f"{shown}: {sample}{more}"
 
 
+def _listing(names: list[str]) -> str:
+    """Up to five names, then how many more there are."""
+    more = f" (+{len(names) - 5} more)" if len(names) > 5 else ""
+    return ", ".join(names[:5]) + more
+
+
 def _offloaded_meanwhile(folder: Path, meta: dict[str, object]) -> bool:
     """True when another process offloaded `folder` after `meta` was read.
 
@@ -614,6 +620,7 @@ def offload(
         dests: list[str] = []
         pruned = 0
         skip: str | None = None
+        leftover: list[str] = []
         # Taken before packing or copying -- which can take a while -- so
         # anything created or changed in between is never deleted sight
         # unseen. See sync.delete_archived_contents.
@@ -717,13 +724,20 @@ def offload(
                 meta["offloaded_at"] = clock.now_stamp()
                 write_tombstone(folder, meta)
 
-                leftover = delete_archived_contents(folder, manifest)
-                if leftover:
-                    shown_names = ", ".join(leftover[:5])
-                    more = f" (+{len(leftover) - 5} more)" if len(leftover) > 5 else ""
+                changed, undeleted = delete_archived_contents(folder, manifest)
+                leftover = [*changed, *undeleted]
+                shown = display(folder, base_path)
+                if changed:
                     warn(
-                        f"{display(folder, base_path)}: {plural(len(leftover), 'file')} changed or appeared "
-                        f"after packing and stayed local, unuploaded: {shown_names}{more}"
+                        f"{shown}: {plural(len(changed), 'file')} changed or appeared after packing "
+                        f"and stayed local, unuploaded: {_listing(changed)}"
+                    )
+                if undeleted:
+                    # Uploaded, and only the unlink failed: saying "unuploaded"
+                    # here sent people looking at the wrong end of the copy.
+                    warn(
+                        f"{shown}: {plural(len(undeleted), 'file')} uploaded, but could not be "
+                        f"deleted locally: {_listing(undeleted)}"
                     )
 
                 if not as_json:
@@ -743,6 +757,7 @@ def offload(
                 "remotes": all_remotes,
                 "archive": meta.get("archive"),
                 "pruned": pruned,
+                "leftover": leftover,
                 "offloaded": not dry_run and git_ok and not skip,
                 "git": run.folder_json(folder) if run else None,
                 "dry_run": dry_run,
