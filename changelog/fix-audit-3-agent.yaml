@@ -49,3 +49,28 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "renaming a folder lost its approval, so a revoked folder launched without asking"
+    description: |
+      The approval store is keyed by absolute path, so `g mv`, `g rename` and
+      `g oldify` left the record under the old path and the next launch read
+      `absent` -- a blank slate. A folder whose `.access.toml` had been deleted
+      was `revoked` (a refusal) before the move and launched on the default
+      profile after it.
+
+      The record now travels with a real move (`agentconf.relocate_approval`,
+      called by the shared relocate step); a copy is a new thing and keeps
+      none, and a dry run writes nothing.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/agentconf.py
+        - src/gwarchive/commands/move.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

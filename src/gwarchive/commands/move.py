@@ -14,6 +14,7 @@ from typing import Annotated
 import typer
 
 from gwarchive import clock
+from gwarchive.agentconf import relocate_approval
 from gwarchive.destination import (
     check_name,
     check_no_overwrite,
@@ -96,6 +97,9 @@ def _relocate(
         ensure_directory(target.parent)
         run_fs(f"{op} {source.name}", shutil.move, str(source), str(target))
 
+    # The record is keyed by path, so leaving it behind turns an approved
+    # folder -- and a `revoked` one, which is a refusal -- into `absent`.
+    relocate_approval(source, target)
     ok(transfer_message(done, source, target, base_path))
 
 

@@ -834,6 +834,26 @@ def test_an_approved_config_made_unreadable_is_refused(
     assert launches == []
 
 
+def test_renaming_a_revoked_folder_keeps_it_revoked(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """The store is keyed by absolute path, so the record used to stay behind.
+
+    A folder whose `.access.toml` was deleted is `revoked` -- a refusal. A
+    rename left the record under the old path, so the next launch read
+    `absent` and started on the default profile without asking.
+    """
+    access(folder, 'profile = "plain"\n')
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
+    (folder / ".access.toml").unlink()
+    assert run("rename", "P0001", "Renamed", "--path", archive).exit_code == 0
+
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 2
+    assert "gone or unreadable" in result.output
+    assert launches == []
+
+
 @pytest.mark.parametrize("flag", ["--dry-run", "--json", "--quiet-global"])
 def test_approve_never_writes_without_showing(
     archive: Path, folder: Path, user_config: Path, flag: str

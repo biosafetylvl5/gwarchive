@@ -781,11 +781,10 @@ def read_approvals(store: Path | None = None) -> dict[str, dict[str, str]]:
 def approval_state(folder: Path, text: str | None, store: Path | None = None) -> str:
     """``absent`` / ``unapproved`` / ``stale`` / ``revoked`` / ``ok``.
 
-    Keyed on the folder's absolute path AND the content digest. The path half
-    has a consequence worth knowing: `g mv` moves a folder, so its approval
-    does not follow it and the next launch asks again. That is the honest
-    reading -- the same config in a different place is a different grant -- but
-    it is friction in an archive where renaming is routine.
+    Keyed on the folder's absolute path AND the content digest. A move carries
+    the record to the new path (`relocate_approval`), so renaming an approved
+    folder keeps its approval instead of reading as `absent` -- which is a
+    blank slate, not a refusal.
 
     ``revoked`` is the case approval-on-change first missed: a config that was
     approved and has since been DELETED or made unreadable. Reading that as
@@ -846,9 +845,9 @@ def _write_approvals(path: Path, records: Mapping[str, Mapping[str, str]]) -> No
     and would make every folder ask again. 0600 because the file records which
     folders you work in, and the full text of what each one asked for.
 
-    One writer for `approve`, `forget` and `prune`: three copies of this would
-    be three places for the mode or the fsync to go missing, and only the copy
-    in `approve` has a test looking at the mode.
+    One writer for `approve`, `relocate_approval`, `forget` and `prune`: four
+    copies of this would be four places for the mode or the fsync to go
+    missing, and only the copy in `approve` has a test looking at the mode.
 
     Every caller reads, changes and rewrites the whole mapping, and nothing
     locks it. Two at once -- an `approve` in one terminal during a `prune` in
@@ -870,13 +869,35 @@ def _write_approvals(path: Path, records: Mapping[str, Mapping[str, str]]) -> No
         raise
 
 
+def relocate_approval(old: Path, new: Path, store: Path | None = None) -> bool:
+    """Carry a folder's approval from `old` to `new` after it moved. True if there was one.
+
+    The store is keyed by absolute path, so a record left under the old path
+    never matches again: the folder reads as `absent`, which is a blank slate,
+    and one whose `.access.toml` had been deleted -- `revoked`, a refusal --
+    launched on the default profile without asking. Only a move calls this;
+    a copy is a new thing with no approval of its own.
+
+    No record is a no-op, so moving an unapproved folder does not create the
+    store. `new` is expected to exist, since this runs after the move.
+    """
+    path = store if store is not None else approvals_path()
+    records = read_approvals(path)
+    record = records.pop(str(old.resolve()), None)
+    if record is None:
+        return False
+    records[str(new.resolve())] = record
+    _write_approvals(path, records)
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Pruning
 #
 # Nothing used to remove a record. The store is keyed by absolute path, so
-# every folder that was deleted, and every one `g mv` or `g rename` touched,
-# left its old entry behind for good -- each holding the full text of a config
-# and the name of a folder you once worked in.
+# every folder that was deleted left its old entry behind for good -- each
+# holding the full text of a config and the name of a folder you once worked
+# in. A moved folder's record travels with it (`relocate_approval`).
 #
 # There are three things one could prune on, and only one of them is safe.
 #
@@ -979,9 +1000,8 @@ def forget(folder: Path, store: Path | None = None, dry_run: bool = False) -> bo
     The explicit half of pruning, and deliberately unconditional: it does not
     ask whether the folder exists, is offloaded or still has a config. A human
     asked. That makes it the way out of ``revoked`` -- "yes, I deleted that
-    config on purpose" -- and the thing `g mv` should call on the OLD path,
-    since the same config in a different place is a different grant and the
-    old record will never match anything again.
+    config on purpose" -- and it is also how a record a move carried forward
+    is dropped, so the folder asks again.
 
     Matches the resolved path, which is what `approve` wrote, and also the
     path exactly as given. The second is for a record whose path no longer
