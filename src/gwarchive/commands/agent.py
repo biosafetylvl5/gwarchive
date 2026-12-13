@@ -237,11 +237,7 @@ def _shared_paths(selectors: list[str] | None, base_path: Path) -> list[str]:
                     code=2,
                     fix="shares name folders in the archive; copy what the agent needs into one",
                 )
-            if (
-                len(parts) != 2
-                or not _names_a_folder(parts)
-                or _inside_a_folder(lexical, base_path)
-            ):
+            if len(parts) != 2 or not _names_a_folder(parts) or _inside_a_folder(lexical, base_path):
                 raise die(
                     f"cannot share {selector}: that is the archive itself, a category, or something "
                     "inside a folder, not a folder in it",

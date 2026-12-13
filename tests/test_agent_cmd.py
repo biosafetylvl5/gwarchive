@@ -513,9 +513,7 @@ def test_an_empty_filtered_path_falls_back_to_the_system_default(
     """`PATH=""` makes exec search the cwd, which after the chdir is the folder."""
     planted = folder / ".venv" / "bin"
     _executable(planted)
-    user_config.write_text(
-        f'default = "t"\n\n[profile.t]\ncommand = ["{ECHO}"]\n', encoding="utf-8"
-    )
+    user_config.write_text(f'default = "t"\n\n[profile.t]\ncommand = ["{ECHO}"]\n', encoding="utf-8")
     monkeypatch.setenv("PATH", str(planted))
     run("agent", "P0001", "--path", archive)
     assert launches[0]["env"]["PATH"] == os.defpath
@@ -570,9 +568,7 @@ def test_a_binary_resolving_into_the_archive_is_refused(
 ) -> None:
     """An absolute argv[0] is never filtered as a PATH entry, but it can be a link into the archive."""
     planted = _executable(folder / "bin")
-    user_config.write_text(
-        f'default = "t"\n\n[profile.t]\ncommand = ["{planted}"]\n', encoding="utf-8"
-    )
+    user_config.write_text(f'default = "t"\n\n[profile.t]\ncommand = ["{planted}"]\n', encoding="utf-8")
     result = run("agent", "P0001", "--path", archive)
     assert result.exit_code == 2
     assert "resolves inside the archive" in result.output
