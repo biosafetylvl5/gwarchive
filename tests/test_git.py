@@ -2421,6 +2421,28 @@ def test_a_remote_named_like_the_push_url_is_refused(
     assert server.repos == {}, "the refusal came after the server had been touched"
 
 
+def test_a_repository_cannot_write_a_cookie_jar(
+    archive: Path, alpha: Path, remote: Path, server: Server, tmp_path: Path
+) -> None:
+    """`http.cookieFile` + `http.saveCookies` make git write a file of its choosing.
+
+    The repository supplies both, there is no `-c` that outranks them, and the
+    file is written by a run whose promise is that it only reads.
+    """
+    tool = alpha / "src" / "tool"
+    jar = tmp_path / "jar.txt"
+    git(tool, "config", "http.cookieFile", str(jar))
+    git(tool, "config", "http.saveCookies", "true")
+
+    code, (entry,), err = push_json(archive, remote, "--dry-run")
+    assert code == 1, err
+    (repo,) = repos_of(entry)
+    assert "http.savecookies" in str(repo["error"])
+    assert "config --unset http.cookiefile" in err
+    assert not jar.exists()
+    assert server.repos == {}, "the refusal came after the server had been touched"
+
+
 def test_a_required_clean_filter_does_not_make_status_fail(
     archive: Path, alpha: Path, remote: Path, server: Server
 ) -> None:

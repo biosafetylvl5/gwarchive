@@ -52,3 +52,25 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a repository can no longer have the run write a cookie file"
+    description: |
+      `http.cookieFile` and `http.saveCookies` in a repository's own config are
+      handed to git as-is: there is no `-c` that outranks them, so a
+      `--dry-run` -- which `AGENTS.md` promises only reads -- could be made to
+      write a file at a path of the repository's choosing.
+
+      Pre-flight now refuses a repository whose local config sets any `http.*`
+      key, naming each one and the command that removes it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

@@ -809,6 +809,19 @@ def preflight(
                     f"git -C {shlex.quote(str(repo.path))} config --unset {key}" for key in redirects
                 ]
                 continue
+            local_http = sorted(key for key in repo.local_keys if key.startswith("http."))
+            if local_http:
+                # `http.cookieFile` and `http.saveCookies` are URL-scoped: the
+                # repository's own values beat any `-c`, and they make git write
+                # a file of its choosing during a run that only reads.
+                repo.error = (
+                    f"the repository sets {', '.join(local_http)}, which lets it write files "
+                    "during a run that is meant to be read-only"
+                )
+                repo.fixes += [
+                    f"git -C {shlex.quote(str(repo.path))} config --unset {key}" for key in local_http
+                ]
+                continue
             if not check_server(repo, fg, forge_):
                 continue
             server = _ls_remote(run, repo) if repo.exists else {}
