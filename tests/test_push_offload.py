@@ -6,6 +6,7 @@ Fixtures live in conftest.py.
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -2183,3 +2184,22 @@ def test_offload_does_not_call_a_file_it_could_not_delete_unuploaded(
     assert entry["leftover"] == ["sub/stuck.txt"]
     assert "uploaded, but could not be deleted locally" in res.stderr
     assert "unuploaded" not in res.stderr
+
+
+def test_the_printed_hint_quotes_a_selector_that_holds_a_space(
+    archive: Path, rclone: Callable[..., list[list[str]]]
+) -> None:
+    """A hint is meant to be pasted back into a shell."""
+    rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+    quoted = shlex.quote(str(folder))
+
+    push = run("push", str(folder), "--remote", "nas:archive", "--force-git", "--json", "--path", archive)
+    assert push.exit_code == 2
+    assert f"push {quoted}" in push.stderr
+
+    offload = run("offload", str(folder), "--remote", "nas:archive", "--json", "--path", archive)
+    assert offload.exit_code == 2
+    assert f"offload {quoted}" in offload.stderr

@@ -144,3 +144,24 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "the commands printed in a hint were not shell-quoted, so a path with a space came apart when pasted"
+    description: |
+      push and offload echoed their own retry as `g push <selector>` and
+      `g restore <folder>`, interpolating what the user typed. A selector
+      holding a space -- a folder created from inside its parent, or an
+      archive under a directory with one -- printed a hint that splits into
+      two arguments when run. Every interpolated value in those hints is now
+      passed through `shlex.quote`.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

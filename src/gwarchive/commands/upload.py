@@ -145,7 +145,7 @@ def push(
     When $GWARCHIVE_GITEA_URL is set, also pushes the folder's git repositories
     to that server; --dry-run is then the git server's status view.
     """
-    retry = f"{program()} push {selector}"
+    retry = f"{program()} push {shlex.quote(selector)}"
     remotes = get_remotes(remote, "push")
     refuse_archive_remote(remotes, base_path, "push")
     targets = resolve_sync_targets(selector, base_path, "push")
@@ -188,8 +188,8 @@ def push(
                 recorded = existing_meta.get("file_count")
                 partial = isinstance(recorded, int) and file_count < recorded
                 ref = folder_prefix(folder.name) or shown
-                retry = f"{program()} restore {ref}" + ("" if partial else " --keep-local")
-                fix = retry + (
+                restore = f"{program()} restore {shlex.quote(ref)}" + ("" if partial else " --keep-local")
+                fix = restore + (
                     "   # fewer files than were offloaded: fetch the archive"
                     if partial
                     else "   # keep these files as the live copy"
@@ -199,7 +199,7 @@ def push(
                     # must not stop the rest of the category being backed up.
                     warn(
                         f"{shown}: skipped -- offloaded, but holds {plural(file_count, 'local file')} "
-                        f"not reflected on the remote; {retry}"
+                        f"not reflected on the remote; {restore}"
                     )
                     hard_exit = True
                     results.append(
@@ -444,7 +444,7 @@ def offload(
     When $GWARCHIVE_GITEA_URL is set, also pushes the folder's git repositories
     to that server, and deletes only once every destination succeeded.
     """
-    retry = f"{program()} offload {selector}"
+    retry = f"{program()} offload {shlex.quote(selector)}"
     remotes = get_remotes(remote, "offload")
     refuse_archive_remote(remotes, base_path, "offload")
     targets = resolve_sync_targets(selector, base_path, "offload")
@@ -470,9 +470,10 @@ def offload(
     if already:
         if single_target and not dry_run:
             _, lone = already[0]
+            ref = folder_prefix(lone.name) or display(lone, base_path)
             raise die(
                 f"{display(lone, base_path)} is already offloaded.",
-                fix=f"{program()} restore {folder_prefix(lone.name)}",
+                fix=f"{program()} restore {shlex.quote(ref)}",
             )
         for _, folder in already:
             if not as_json:
