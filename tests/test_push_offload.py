@@ -2256,6 +2256,34 @@ def test_a_remote_in_another_case_is_still_the_archive(
     assert (folder / "doc.txt").read_text() == "body\n"
 
 
+@pytest.mark.parametrize("command", ["push", "offload"])
+def test_a_relative_local_remote_names_the_archive_from_inside_it(
+    archive: Path,
+    rclone: Callable[..., list[list[str]]],
+    command: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """rclone resolves a relative `:local:` path against the process's cwd.
+
+    The archive-as-remote guard only looked at `:local:` paths that start with
+    a slash, so from inside the archive `--remote :local:.` built a
+    destination that WAS the source folder: rclone exited 0 with nothing to
+    copy and offload deleted every local file believing it had been uploaded.
+    """
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+    monkeypatch.chdir(folder)
+
+    res = run(command, "P1", "--no-compress", "--remote", ":local:.", "--yes", "--path", archive)
+
+    assert res.exit_code == 2
+    assert "archive itself" in res.stderr
+    assert calls == []
+    assert (folder / "doc.txt").read_text() == "body\n"
+
+
 def test_a_symlink_made_during_the_git_step_is_not_deleted(
     archive: Path,
     rclone: Callable[..., list[list[str]]],

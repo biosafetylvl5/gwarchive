@@ -90,7 +90,9 @@ def _local_path(target: str) -> Path | None:
 
     ``:local:/path`` and ``:local,param=value:/path`` are rclone's
     connection-string spelling of the local backend; the path is what follows
-    the closing colon.
+    the closing colon. A relative one is resolved by rclone against the
+    process's cwd, so it is resolved here the same way -- from inside the
+    archive, ``:local:.`` names the archive itself.
     """
     value = target
     if value.startswith(":"):
@@ -98,7 +100,9 @@ def _local_path(target: str) -> Path | None:
         if not sep or backend.split(",", 1)[0] != "local":
             return None
         value = rest
-    return Path(value) if value.startswith("/") else None
+    elif not value.startswith("/"):
+        return None
+    return Path(value) if value.startswith("/") else Path.cwd() / value
 
 
 def refuse_archive_remote(remotes: Sequence[str], base_path: Path, command: str) -> None:

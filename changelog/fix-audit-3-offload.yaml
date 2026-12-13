@@ -137,3 +137,26 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a relative local remote could name the archive itself"
+    description: |
+      rclone resolves a relative `:local:` path against the process's cwd, and
+      the archive-as-remote guard only looked at paths starting with a slash.
+      From inside the archive, `--remote :local:.` built a destination that WAS
+      the source folder: rclone exited 0 with nothing to copy and offload
+      deleted every local file believing it had been uploaded.
+
+      A `:local:` target that is not absolute is now resolved against the cwd,
+      so the samefile check sees it and exits 2 before any transfer.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/external.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
