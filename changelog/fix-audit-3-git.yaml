@@ -96,3 +96,26 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a configuration hook can no longer run during the wip commit"
+    description: |
+      `GIT_SAFETY` disarms hooks with `core.hooksPath=/dev/null`, which covers
+      hooks that are files. A config hook -- `hook.<name>.command` and
+      `hook.<name>.event`, git 2.36 and newer -- is not a file and ignores that
+      path, so `_wip_commit`'s read-tree and add ran the repository's program
+      as the user.
+
+      Every local `hook.<name>.*` key now gets `hook.<name>.enabled=false` on
+      the commands that carry the overrides.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

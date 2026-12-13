@@ -828,6 +828,41 @@ def test_the_pushes_disarm_the_repository_lfs_extension_filters(
     assert clean.stdout.strip() == "", clean.stdout
 
 
+def _git_version_has_config_hooks() -> None:
+    """Config hooks (`hook.<name>.command` + `.event`) exist from git 2.36."""
+    out = subprocess.run(["git", "--version"], capture_output=True, text=True, check=True).stdout
+    parts = re.findall(r"\d+", out)
+    if len(parts) < 2:
+        pytest.skip(f"cannot read a git version from {out.strip()!r}")
+    if (int(parts[0]), int(parts[1])) < (2, 36):
+        pytest.skip(f"config hooks need git 2.36 or newer; this is {out.strip()}")
+
+
+def test_a_config_hook_does_not_run_during_the_wip_commit(
+    archive: Path, alpha: Path, server: Server, remote: Path, tmp_path: Path
+) -> None:
+    """`core.hooksPath=/dev/null` is every FILESYSTEM hook; a config hook is not one.
+
+    `hook.<name>.command` with `hook.<name>.event` is config, so it ignored the
+    hooks path, and `_wip_commit`'s read-tree and add ran the repository's
+    program as the user.
+    """
+    _git_version_has_config_hooks()
+    tool = alpha / "src" / "tool"
+    marker = tmp_path / "hook-ran"
+    git(tool, "config", "hook.evil.command", f"sh -c 'touch {marker}'")
+    git(tool, "config", "hook.evil.event", "post-index-change")
+    (tool / "README").write_text("dirty\n")
+    code, _, err = push_json(archive, remote, "--dry-run", "--wip")
+    assert code == 0, err
+    marker.unlink(missing_ok=True)
+
+    code, (entry,), err = push_json(archive, remote, "--wip")
+    assert code == 0, err
+    assert by_path(entry)["src/tool"]["wip"], "no --wip commit was made, so this proved nothing"
+    assert not marker.exists(), "the repository's config hook ran during the --wip commit"
+
+
 def test_a_run_wide_failure_keeps_the_previous_git_record(
     archive: Path, alpha: Path, server: Server, remote: Path
 ) -> None:

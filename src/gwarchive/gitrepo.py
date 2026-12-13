@@ -305,6 +305,17 @@ def untrusted_overrides(repo: Repo) -> list[str]:
         }
     ):
         out += ["-c", f"lfs.extension.{name}.clean=", "-c", f"lfs.extension.{name}.smudge="]
+    # `GIT_SAFETY`'s core.hooksPath covers hooks that are FILES. A config hook
+    # (`hook.<name>.command` + `.event`, git 2.36+) is not a file and ignored
+    # it, so `_wip_commit`'s read-tree and add ran the repository's program.
+    for name in sorted(
+        {
+            _subsection(key, "hook.")
+            for key in repo.local_keys
+            if key.startswith("hook.") and key.rindex(".") > len("hook.")
+        }
+    ):
+        out += ["-c", f"hook.{name}.enabled=false"]
     return out
 
 
