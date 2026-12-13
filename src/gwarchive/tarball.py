@@ -23,7 +23,7 @@ pick_codec and create_archive, so callers import the MODULE and write
 tarball.pick_codec().
 """
 
-# cspell:ignore EEXIST
+# cspell:ignore EEXIST EISDIR ENOTDIR
 import contextlib
 import copy
 import errno
@@ -359,8 +359,13 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
                         raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), info.name)
                     # Unlinked, not truncated in place: resolve() cannot see a hard link, and
                     # tarfile's 'wb' would rewrite the shared inode, changing a file outside the
-                    # folder.
-                    if info.isfile() and os.path.lexists(target) and not target.is_dir():
+                    # folder. is_dir() follows a symlink, so a symlinked subfolder has to be
+                    # asked about separately or it reads as "a directory, leave it".
+                    if (
+                        info.isfile()
+                        and os.path.lexists(target)
+                        and (target.is_symlink() or not target.is_dir())
+                    ):
                         target.unlink()
                     partial = target if info.isfile() else None
                     if hasattr(tarfile, "data_filter"):
@@ -379,12 +384,23 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
                             safe.mode = mode | 0o600
                         archive.extract(safe, path=str(folder))
                 except OSError as exc:
-                    # A read-only file, a directory where the member is a file, or a
-                    # full disk. Whoever called this has not touched the tombstone
-                    # yet, so the recorded copy is still there to retry from.
+                    # A read-only file, a directory where the member is a file, a
+                    # file where it is a directory, or a full disk. Whoever called
+                    # this has not touched the tombstone yet, so the recorded copy
+                    # is still there to retry from -- but chmod only helps when the
+                    # obstacle is a permission bit, not a name already taken.
+                    if exc.errno in (errno.EEXIST, errno.EISDIR, errno.ENOTDIR):
+                        aside = shlex.quote(str(target))
+                        fix = (
+                            f"mv {aside} {shlex.quote(str(target) + '.local')}"
+                            f"   # in the way of the archive's {shlex.quote(info.name)}"
+                            " -- move it aside, then retry; the remote copy is untouched"
+                        )
+                    else:
+                        fix = f"chmod -R u+w {folder_arg}   # then retry; the remote copy is untouched"
                     raise die(
                         f"Could not unpack {info.name} into {folder.name}: {exc.strerror or exc}",
-                        fix=f"chmod -R u+w {folder_arg}   # then retry; the remote copy is untouched",
+                        fix=fix,
                     ) from exc
                 partial = None
                 written += 1

@@ -247,6 +247,29 @@ def test_create_archive_rewrites_hard_links_as_regular_files(tmp_path: Path) -> 
     assert (dest / "second.txt").read_text() == "shared content\n"
 
 
+def test_extraction_replaces_a_symlink_that_points_at_a_directory(tmp_path: Path) -> None:
+    """`is_dir()` follows the link, so a symlinked subfolder counted as "a
+        directory the member is not overwriting": the symlink was left in place and
+        opening the file through it hit Is a directory instead of replacing
+    the link.
+    """
+    obj = tmp_path / "link.tar.gz"
+    with tarfile.open(obj, "w:gz") as tar:
+        info = tarfile.TarInfo("link")
+        info.size = 3
+        tar.addfile(info, io.BytesIO(b"new"))
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "real").mkdir()
+    (dest / "real" / "keep.txt").write_text("not the archive's\n")
+    (dest / "link").symlink_to(dest / "real")
+
+    assert tarball.extract_archive(obj, dest, "tar.gz") == 1
+    assert not (dest / "link").is_symlink()
+    assert (dest / "link").read_text() == "new"
+    assert (dest / "real" / "keep.txt").read_text() == "not the archive's\n"
+
+
 def test_extraction_unlinks_a_hard_linked_target_before_writing(tmp_path: Path) -> None:
     """A `cp -al` tree hard-links the same file, so writing through the name
     would rewrite a file outside the folder -- which resolve() cannot see.

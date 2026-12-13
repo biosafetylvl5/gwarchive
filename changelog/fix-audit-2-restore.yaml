@@ -53,3 +53,30 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "restoring over a symlinked subfolder failed with a directory error, and the hint could not help"
+    description: |
+      `is_dir()` follows a symlink, so a folder that held a symlinked
+      subfolder where the archive has a file counted as "a directory the
+      member is not overwriting": the link stayed, and opening the file
+      through it failed with `Is a directory` on a folder the user could
+      restore perfectly well.
+
+      A symlinked target is now replaced like any other file. And the hint
+      under a name clash -- `File exists`, `Is a directory`, `Not a
+      directory` -- is now `mv <path> <path>.local`, since no permission for
+      `chmod` to clear is involved; the read-only and full-disk cases keep
+      the `chmod -R u+w` hint. Both paths are shell-quoted.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

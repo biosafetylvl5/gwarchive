@@ -136,5 +136,9 @@ def test_pull_reports_a_member_it_cannot_unpack(
 
     assert result.exit_code == 1
     assert "Could not unpack sub into P0001 Alpha [draft]: File exists" in result.stderr
+    # chmod cannot clear a clash of names, so the hint is a move instead.
+    assert "mv " in result.stderr
+    assert "in the way of the archive's sub" in result.stderr
+    assert "chmod -R u+w" not in result.stderr
     assert "remote copy is untouched" in result.stderr
     assert isinstance(result.exception, SystemExit)
