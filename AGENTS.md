@@ -226,17 +226,22 @@ lives outside the archive, or it would be writable by what it constrains and
 would sync.
 
 **A record is pruned only when its FOLDER is gone, never when its config is.**
-The store is keyed by absolute path, so a deleted folder and the old name of a
-moved one leave records behind; `agentconf.prune(root)` drops those and
-`agentconf.forget(folder)` drops one on request. "No `.access.toml`" is not a
-reason, twice over: an offloaded folder has had its config removed and
-`g pull` brings it back, and a record without a config is `revoked` — drop
-the record and the refusal becomes `absent`, which launches. `prune` also
+The store is keyed by absolute path, so a deleted folder leaves a record
+behind. A MOVED folder carries its record with it: `relocate_approval` runs
+after a real `mv`, `rename` or `oldify` (never on a dry run or a copy), because
+leaving the record behind turns an approved folder -- and a `revoked` one,
+which is a refusal -- into `absent`. `agentconf.prune(root)` drops records
+whose folder is gone and `agentconf.forget(folder)` drops one on request;
+`g approvals --prune` and `g approvals --forget` are what call them. "No
+`.access.toml`" is not a reason, twice over: an offloaded folder has had its
+config removed and `g pull` brings it back, and a record without a config is
+`revoked` — drop the record and the refusal becomes `absent`, which launches.
+`prune` also
 refuses a root that is missing or EMPTY, because an unmounted archive looks
 like one whose every folder was deleted. Neither may run on the launch path:
 both clear the record that was about to refuse. `list_approvals` classifies
 each record (`live` / `offloaded` / `revoked` / `gone` / `unknown`) and only
-`gone` is prunable. No command calls these yet.
+`gone` is prunable.
 
 **`.access.toml` is opened once, and everything is asked of that descriptor**
 (`_read_access_file`): `O_NOFOLLOW` refuses a symlink in the open itself,
@@ -275,10 +280,14 @@ Three rules the command keeps, each of which has already been broken once:
   `shutil.which` returns the PATH entry that matched, so a relative one —
   `bin`, `.`, an empty element — resolves against a cwd that is the folder
   itself whenever `g agent` is run from inside it. Absolute entries inside the
-  archive are dropped too — `uv run` or a venv puts `<folder>/.venv/bin` first —
-  and the child gets that filtered PATH unless the profile sets its own, so
-  its `#!/usr/bin/env` lookups cannot land in the folder either. A `command`
-  that is its own relative path (`./tool`) is refused for the same reason.
+  archive are dropped too, matched BOTH as spelled and after resolution, so a
+  symlinked `<folder>/.venv/bin` pointing outside is dropped as well —
+  `uv run` or a venv puts it first — and `realpath` is used rather than
+  `resolve()`, which raises on a symlink loop under 3.11 and 3.12. The child
+  gets that filtered PATH unless the profile sets its own, falling back to
+  `os.defpath` when nothing survives, so its `#!/usr/bin/env` lookups cannot
+  land in the folder either. A binary that itself resolves inside the archive
+  is refused, as is a `command` that is its own relative path (`./tool`).
 
 `gwarchive` is deliberately absent from `allowedPackages`: it resolves
 `GWARCHIVE_BASE` first, so every scanning command dies inside the sandbox.
@@ -287,11 +296,15 @@ is a symlink, so declaring it grants nothing.
 
 Three questions this feature left open, now decided:
 
-- **`--with` takes a path, but it must be inside the archive.** A path is
+- **`--with` takes a path, but it must name ONE folder.** A path is
   accepted because the folder selector already takes one and the inconsistency
-  was just a worse error message. It is bounded to the archive because the
-  value of this vocabulary is that a grant is a folder somebody can name and
-  audit, and `--with /` would end that quietly.
+  was just a worse error message. It must be inside the archive, exactly two
+  components below the root — a category and a numbered folder — with no
+  syntactic ancestor that is itself a folder or inside one. Judged by inode,
+  that second half matters because `parts_below` follows symlinks: a folder
+  holding `vendor -> <archive root>` made `<folder>/vendor/Project/P0002`
+  read as a plain folder, and the check counts components rather than matching
+  the category by string, so a category typed in another case is caught too.
 - **No per-profile `cwd`.** A profile could name where to start the agent, but
   that decouples where it runs from what was granted, and those being the same
   thing is the point. `{folder}` covers what is in sight; nothing has wanted
