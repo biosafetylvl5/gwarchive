@@ -113,3 +113,27 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a symlink made during the git step was deleted without being uploaded"
+    description: |
+      The pre-delete snapshot recorded every lstat entry, links and special
+      files included, while rclone skips them. A symlink created during the
+      git step -- after the unsupported-member check -- was therefore in the
+      manifest, absent from the copy, and deleted along with the rest under a
+      `--no-compress` offload.
+
+      `snapshot_manifest` now records regular files and real directories only,
+      so anything else is never in the manifest and the delete step keeps and
+      reports it as changed.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/sync.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

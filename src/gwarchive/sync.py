@@ -14,6 +14,7 @@ import contextlib
 import os
 import shlex
 import shutil
+import stat
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -398,6 +399,8 @@ _DIR_ENTRY: tuple[int, int] = (-1, -1)
 def snapshot_manifest(folder: Path) -> dict[str, tuple[int, int]]:
     """relative path -> (size, mtime_ns) for every non-reserved entry, via lstat.
 
+    Only regular files and real directories are recorded: rclone skips a
+    symlink or special file, so deleting one would remove what never travelled.
     Directories the snapshot saw are recorded too, as ``_DIR_ENTRY``: the
     delete step removes a directory only when it was here, because one made
     during the transfer was never uploaded.
@@ -411,7 +414,13 @@ def snapshot_manifest(folder: Path) -> dict[str, tuple[int, int]]:
         root_path = Path(root)
         dirs[:] = [d for d in dirs if not _reserved_path(root_path / d, folder)]
         for name in dirs:
-            manifest[str((root_path / name).relative_to(folder))] = _DIR_ENTRY
+            path = root_path / name
+            try:
+                st = path.lstat()
+            except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                manifest[str(path.relative_to(folder))] = _DIR_ENTRY
         for name in files:
             path = root_path / name
             if _reserved_path(path, folder):
@@ -419,6 +428,8 @@ def snapshot_manifest(folder: Path) -> dict[str, tuple[int, int]]:
             try:
                 st = path.lstat()
             except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
                 continue
             manifest[str(path.relative_to(folder))] = (st.st_size, st.st_mtime_ns)
     return manifest

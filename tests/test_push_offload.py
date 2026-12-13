@@ -2256,6 +2256,42 @@ def test_a_remote_in_another_case_is_still_the_archive(
     assert (folder / "doc.txt").read_text() == "body\n"
 
 
+def test_a_symlink_made_during_the_git_step_is_not_deleted(
+    archive: Path,
+    rclone: Callable[..., list[list[str]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """rclone skips a symlink; the pre-delete snapshot must not record one.
+
+    The unsupported-member check runs before the git step, which can take
+    minutes and create a link of its own. The snapshot then lstat'd it, the
+    `--no-compress` copy had skipped it, and the delete removed the only copy
+    of what never travelled.
+    """
+    rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+
+    from gwarchive.commands import upload
+
+    real_git_step = upload.git_step
+
+    def git_step_then_link(
+        run_state: object, target: Path, meta: dict[str, object], *, as_json: bool
+    ) -> dict[str, object] | None:
+        (target / "late-link").symlink_to(target / "doc.txt")
+        return real_git_step(run_state, target, meta, as_json=as_json)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(upload, "git_step", git_step_then_link)
+
+    res = run("offload", "P1", "--remote", "nas:archive", "--yes", "--no-compress", "--path", archive)
+
+    assert res.exit_code == 0
+    assert "changed or appeared" in res.stderr
+    assert (folder / "late-link").is_symlink(), "a symlink the copy skipped was deleted"
+
+
 def test_push_leaves_the_tombstone_an_offload_rewrote_during_the_git_step(
     archive: Path, rclone: Callable[..., list[list[str]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
