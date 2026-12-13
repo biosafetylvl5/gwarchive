@@ -1,0 +1,28 @@
+bug fix:
+  - title: "a remote pointed at the archive itself was accepted, and offload then deleted every local file"
+    description: |
+      `offload P1 --no-compress --remote "$GWARCHIVE_BASE" --yes` builds the
+      destination out of the archive's own category and folder name, so the
+      destination WAS the source folder. rclone found nothing to do, said so,
+      and exited 0; offload took that as a successful copy and deleted every
+      local file. A remote inside the archive was no better: the copy landed
+      under the folder it was copying, and the delete step reported it back as
+      leftovers on every later run.
+
+      push and offload now refuse, before any transfer and in a dry run too,
+      an absolute-path remote that resolves to the archive root or to
+      anything below it. Exit code 2, like every other bad remote.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/external.py
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

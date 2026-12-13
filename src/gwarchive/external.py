@@ -85,6 +85,29 @@ def validate_remote_target(target: str, source: str = "--remote", command: str =
     )
 
 
+def refuse_archive_remote(remotes: Sequence[str], base_path: Path, command: str) -> None:
+    """Refuse a remote whose path is the archive root, or inside it.
+
+    ``offload P1 --remote "$GWARCHIVE_BASE"`` builds the destination out of the
+    archive's own category and folder name, so it IS the source folder: rclone
+    prints "Nothing to do" and exits 0, and offload goes on to delete every
+    local file it never copied anywhere. A remote inside the archive nests the
+    copy under the folder it is copying, which the delete step then reports as
+    leftovers forever.
+    """
+    root = base_path.resolve()
+    for remote in remotes:
+        if not remote.startswith("/"):
+            continue
+        resolved = Path(remote).resolve()
+        if resolved == root or resolved.is_relative_to(root):
+            raise die(
+                f"{remote} is the archive itself, or inside it, and cannot be the {command} destination.",
+                code=2,
+                fix=f"{program()} {command} P1 --remote nas:archive",
+            )
+
+
 def get_remotes(remotes: Sequence[str] | None = None, command: str = "push") -> list[str]:
     """Resolve remote target(s) from CLI options or $GWARCHIVE_REMOTE."""
     if remotes:

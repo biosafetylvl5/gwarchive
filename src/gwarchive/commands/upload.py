@@ -23,6 +23,7 @@ from gwarchive.external import (
     RCLONE_EXCLUDES,
     get_remotes,
     rclone_or_die,
+    refuse_archive_remote,
     remote_folder_target,
 )
 from gwarchive.naming import (
@@ -129,6 +130,7 @@ def push(
     """
     retry = f"{program()} push {selector}"
     remotes = get_remotes(remote, "push")
+    refuse_archive_remote(remotes, base_path, "push")
     targets = resolve_sync_targets(selector, base_path, "push")
     cfg = git_setup(no_git=no_git, force_git=force_git, yes=yes, as_json=as_json, retry=retry)
     # `codec` doubles as the compress flag: pick_codec never returns "".
@@ -358,6 +360,7 @@ def offload(
     """
     retry = f"{program()} offload {selector}"
     remotes = get_remotes(remote, "offload")
+    refuse_archive_remote(remotes, base_path, "offload")
     targets = resolve_sync_targets(selector, base_path, "offload")
     cfg = git_setup(no_git=no_git, force_git=force_git, yes=yes, as_json=as_json, retry=retry)
     # `codec` doubles as the compress flag: pick_codec never returns "".

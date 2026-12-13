@@ -1899,3 +1899,32 @@ def test_offload_rereads_a_tombstone_a_second_shell_rewrote_mid_batch(
     ours = (tombstone.read_tombstone(beta) or {})["archive"]["versions"]  # type: ignore[index]
     assert ours == theirs
     assert theirs and all(int(str(v["member_count"])) > 0 for v in theirs)
+
+
+# ---------------------------------------------------------------------------
+# Second audit round -- a remote that is the archive destroys it
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("command", ["push", "offload"])
+def test_a_remote_at_or_inside_the_archive_is_refused_before_any_transfer(
+    archive: Path, rclone: Callable[..., list[list[str]]], command: str
+) -> None:
+    """``--remote "$GWARCHIVE_BASE"`` makes the destination the folder itself.
+
+    rclone then has nothing to do, exits 0, and offload deletes every local
+    file believing it reached the remote.
+    """
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+
+    for remote in (str(archive), str(archive / "Project"), str(archive / "copy")):
+        for extra in ([], ["--dry-run"]):
+            res = run(command, "P1", "--no-compress", "--remote", remote, "--yes", *extra, "--path", archive)
+            assert res.exit_code == 2
+            assert "archive itself" in res.stderr
+            assert "Nothing to do" not in res.stderr
+    assert not calls
+    assert (folder / "doc.txt").read_text() == "body\n"
