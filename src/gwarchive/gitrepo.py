@@ -294,6 +294,17 @@ def untrusted_overrides(repo: Repo) -> list[str]:
         if key.startswith(prefix) and key.endswith(suffix)
     ):
         out += ["-c", f"{prefix}{agent}{suffix}="]
+    # git-lfs runs `lfs.extension.<n>.clean` for itself, through the USER's
+    # global `filter.lfs.*` driver: blanking a local filter driver never
+    # touched it, so the repository's program ran during `lfs push`.
+    for name in sorted(
+        {
+            _subsection(key, "lfs.extension.")
+            for key in repo.local_keys
+            if key.startswith("lfs.extension.") and key.rindex(".") > len("lfs.extension.")
+        }
+    ):
+        out += ["-c", f"lfs.extension.{name}.clean=", "-c", f"lfs.extension.{name}.smudge="]
     return out
 
 

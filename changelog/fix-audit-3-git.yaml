@@ -74,3 +74,25 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a repository can no longer name the program git lfs runs for an extension"
+    description: |
+      `lfs.extension.<n>.clean` and `.smudge` are programs git-lfs runs for
+      itself, through the USER's global `filter.lfs.*` driver. The overrides
+      blanked only the filter drivers the repository defined, so these stayed
+      armed: the repository's program ran as the user during `lfs push`.
+
+      Every local `lfs.extension.<n>.*` key now has both commands blanked,
+      with the extension name read from the config as git prints it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

@@ -782,6 +782,52 @@ def test_the_pushes_disarm_the_repository_lfs_transfer_agent(
     assert gitrepo is not None
 
 
+def test_the_pushes_disarm_the_repository_lfs_extension_filters(
+    archive: Path, alpha: Path, server: Server, remote: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`lfs.extension.<n>.clean` is a program git-lfs runs for itself.
+
+    It runs under the USER's global `filter.lfs.*` driver, so blanking local
+    filter drivers never touched it: the repository's extension program ran
+    during `lfs push`.
+    """
+    from gwarchive import gitrepo
+
+    tool = alpha / "src" / "tool"
+    assert push_json(archive, remote)[0] == 0
+    (tool / ".git" / "lfs" / "objects").mkdir(parents=True)
+    commit(tool, "big")
+    git(tool, "config", "lfs.extension.Foo.clean", "/bin/sh")
+    git(tool, "config", "lfs.extension.Foo.smudge", "/bin/sh")
+    real_which = gitrepo.shutil.which
+    monkeypatch.setattr(
+        gitrepo.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name == "git-lfs" else real_which(name),
+    )
+    real = external.run_git
+    sent: list[list[str]] = []
+
+    def record(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if "push" in args:
+            sent.append(list(args))
+        if "lfs" in args:
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return real(args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(external, "run_git", record)
+    code, _, err = push_json(archive, remote)
+    assert code == 0, err
+    assert len(sent) == 2, sent  # lfs push, then the refs
+    for args in sent:
+        flat = " ".join(args)
+        assert "-c lfs.extension.Foo.clean=" in flat, args
+        assert "-c lfs.extension.Foo.smudge=" in flat, args
+    prefix = sent[0][: sent[0].index("lfs")]
+    clean = external.run_git([*prefix, "config", "--get", "lfs.extension.Foo.clean"], cwd=tool)
+    assert clean.stdout.strip() == "", clean.stdout
+
+
 def test_a_run_wide_failure_keeps_the_previous_git_record(
     archive: Path, alpha: Path, server: Server, remote: Path
 ) -> None:
