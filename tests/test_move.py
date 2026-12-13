@@ -615,3 +615,17 @@ def test_a_file_named_like_a_prefix_can_be_filed_into_a_subfolder(archive: Path,
     result = run("mv", tmp_path / "P0007 scan.pdf", subfolder, "--path", archive)
     assert result.exit_code == 0, result.stderr
     assert (subfolder / "P0007 scan.pdf").is_file()
+
+
+def test_renaming_a_subfolder_keeps_its_own_number(archive: Path) -> None:
+    """`mv` on a subfolder dropped `.01` as well as the parent prefix: the
+    rewritten name matched neither folder regex, and the next mksub handed
+    `.01` out a second time.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    run("mksub", "P1", "Notes", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    assert run("mv", folder / "P0001.01 Notes", "Meeting notes", "--path", archive).exit_code == 0
+    assert (folder / "P0001.01 Meeting notes").is_dir()
+    run("mksub", "P1", "Second", "--path", archive)
+    assert (folder / "P0001.02 Second").is_dir()

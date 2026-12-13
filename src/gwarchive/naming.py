@@ -101,6 +101,12 @@ def rename_preserving_prefix(name: str, new_descriptor: str) -> str:
     match = OLD_RE.match(name)
     if match:
         return f"{match.group(1)}-{match.group(2)}{match.group(3)}-{new_descriptor}"
+    # A subfolder keeps its number too. Without this branch `mv P0001.01 Notes
+    # "Meeting notes"` dropped both halves of the name, and the next mksub
+    # handed `.01` out a second time.
+    match = SUBFOLDER_RE.match(name)
+    if match:
+        return f"{match.group(1)}.{match.group(2)} {new_descriptor}"
     prefix = folder_prefix(name)
     return f"{prefix} {new_descriptor}" if prefix else new_descriptor
 

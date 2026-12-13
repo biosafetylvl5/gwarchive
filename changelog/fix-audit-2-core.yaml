@@ -55,3 +55,28 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "renaming a subfolder no longer loses its number, so the next one does not reuse it"
+    description: |
+      `mv "Project/P0001 Alpha/P0001.01 Notes" "Meeting notes"` rewrote the name
+      to a bare `Meeting notes`: neither name regex matches a subfolder, so the
+      function fell through to the no-prefix branch and dropped `P0001.01`
+      along with the descriptor. The renamed folder then held no number at all,
+      and the next `mksub` in that parent handed `.01` out a second time -- two
+      subfolders claiming one identifier, and `find`/`cd` with no way to tell
+      them apart.
+
+      A subfolder now keeps `<parent>.<NN>` and replaces only its descriptor.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/naming.py
+        - tests/test_move.py
+        - tests/test_pure.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
