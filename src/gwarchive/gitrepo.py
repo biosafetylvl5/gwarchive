@@ -704,12 +704,18 @@ def _lfs_used(repo: Repo) -> bool:
         return False
     proc = _git(repo, "ls-files", "-z", "--", ".gitattributes", "*/.gitattributes")
     for name in proc.stdout.split("\0"):
-        if name:
-            try:
-                if "filter=lfs" in (repo.path / name).read_text(errors="replace"):
-                    return True
-            except OSError:
-                continue
+        if not name:
+            continue
+        target = repo.path / name
+        # A FIFO blocks the read forever and a symlink to /dev/zero never ends,
+        # so only a plain file in the worktree is read.
+        if target.is_symlink() or not target.is_file():
+            continue
+        try:
+            if "filter=lfs" in target.read_text(errors="replace"):
+                return True
+        except OSError:
+            continue
     return False
 
 

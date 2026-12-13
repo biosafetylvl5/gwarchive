@@ -2388,3 +2388,26 @@ def test_the_fetch_hint_quotes_the_url_and_the_ref(tmp_path: Path) -> None:
     assert shlex.quote(url) in line
     assert shlex.quote(name) in line
     assert f" {name}" not in line, line
+
+
+def test_lfs_used_does_not_read_through_a_special_gitattributes(tmp_path: Path) -> None:
+    """Reading a FIFO blocks forever; a symlink to /dev/zero never ends.
+
+    `.gitattributes` may be either, and it is a file in an archive folder that
+    anything may have written, so the check has to look at the file type first.
+    """
+    from gwarchive import gitrepo
+
+    path = make_repo(tmp_path / "tool")
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    (path / ".gitattributes").symlink_to(fifo)
+    git(path, "add", "-A")
+    git(path, "commit", "-q", "-m", "link")
+    repo = gitrepo.Repo(path, "tool", path / ".git", False)
+
+    result: list[bool] = []
+    reader = threading.Thread(target=lambda: result.append(gitrepo._lfs_used(repo)), daemon=True)
+    reader.start()
+    reader.join(10)
+    assert result == [False], "reading .gitattributes blocked on something that is not a file"

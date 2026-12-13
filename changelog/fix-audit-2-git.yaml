@@ -117,3 +117,24 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a gitattributes that is not a plain file no longer stalls the run"
+    description: |
+      `_lfs_used` read each tracked `.gitattributes` with `read_text`, which
+      blocks forever on a FIFO and never finishes on a symlink to `/dev/zero`.
+      Both are files an archive folder may hold, so `push` and `offload` could
+      hang with no output and no way forward.
+
+      The check now skips anything that is a symlink or not a regular file.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
