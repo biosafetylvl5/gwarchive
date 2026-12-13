@@ -280,7 +280,10 @@ def check_prefix_available(target: Path, base_path: Path, source_path: Path, *, 
             f"{display(target, base_path)} would sit inside a folder, not a category.\n"
             f"Prefixes only resolve at a category's own level, so {prefix} would vanish from "
             "find, cd and number allocation.",
-            fix=f"{program()} mv {prefix} Archive",
+            # The verb and the path, not the target's prefix: that named
+            # whatever unrelated folder held the number, and told a copy to
+            # move the original it was copying.
+            fix=f"{program()} {'mv' if moving else 'cp'} {shlex.quote(str(source_path))} Archive",
             code=2,
         )
 

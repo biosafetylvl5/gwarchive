@@ -49,3 +49,26 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "the refusal to bury a folder now hints at the folder you were filing"
+    description: |
+      The remedy printed for `mv`/`cp` into a folder rather than a category
+      interpolated the target's prefix: for a source outside the archive called
+      `P0002 Notes` it advised moving whichever unrelated folder happened to
+      hold P0002, and for a copy it advised moving the original that was being
+      copied. Neither command named the source the user had given.
+
+      The hint now names the source path, quoted, and uses the verb that was
+      actually run.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/destination.py
+        - tests/test_move.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

@@ -659,3 +659,18 @@ def test_copying_a_subfolder_allocates_a_new_subnumber(archive: Path) -> None:
     assert result.exit_code == 0, result.stderr
     assert sorted(p.name for p in folder.iterdir()) == ["P0001.01 Notes", "P0001.02 Copy"]
     assert run("verify", "--path", archive).exit_code == 0
+
+
+@pytest.mark.parametrize("verb", ["mv", "cp"])
+def test_the_bury_hint_names_the_source_it_would_file(archive: Path, tmp_path: Path, verb: str) -> None:
+    """The hint interpolated the target's prefix, so an outside `P0002 Notes`
+    was told to move whatever unrelated folder happened to hold P0002 -- and a
+    copy was told to move the original it was copying, not the copy's source.
+    """
+    run("create", "P", "Beta", "--path", archive)
+    run("create", "P", "Alpha", "--path", archive)
+    outside = tmp_path / "outside" / "P0002 Notes"
+    outside.mkdir(parents=True)
+    result = run(verb, outside, archive / "Project" / "P0001 Beta", "--path", archive)
+    assert result.exit_code == 2
+    assert f"{verb} {shlex.quote(str(outside))} Archive" in result.stderr
