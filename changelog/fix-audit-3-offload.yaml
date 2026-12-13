@@ -1,0 +1,29 @@
+bug fix:
+  - title: "a remote spelled in another case was taken for remote storage, and offload deleted every local file"
+    description: |
+      The archive-as-remote guard compared text from `Path.resolve()`, which
+      hands back the spelling it was given. APFS is case-insensitive, so
+      `offload P1 --remote <archive path in lowercase> --no-compress --yes`
+      built a destination that WAS the source folder: rclone exited 0 with
+      nothing to copy, and offload deleted every local file believing it had
+      reached the remote. The `:local:` connection-string form slipped through
+      the same guard because it does not start with a slash.
+
+      The guard now strips `:local:` / `:local,param=value:` and walks the
+      remote's existing ancestors, refusing when any of them is
+      `os.path.samefile` to the archive root. That covers the other spelling,
+      a symlink to the archive, and anything inside it, and still exits 2
+      before any transfer.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/external.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

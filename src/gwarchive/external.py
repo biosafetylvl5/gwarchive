@@ -85,6 +85,22 @@ def validate_remote_target(target: str, source: str = "--remote", command: str =
     )
 
 
+def _local_path(target: str) -> Path | None:
+    """The on-disk path this target names, or None when it is remote storage.
+
+    ``:local:/path`` and ``:local,param=value:/path`` are rclone's
+    connection-string spelling of the local backend; the path is what follows
+    the closing colon.
+    """
+    value = target
+    if value.startswith(":"):
+        backend, sep, rest = value[1:].partition(":")
+        if not sep or backend.split(",", 1)[0] != "local":
+            return None
+        value = rest
+    return Path(value) if value.startswith("/") else None
+
+
 def refuse_archive_remote(remotes: Sequence[str], base_path: Path, command: str) -> None:
     """Refuse a remote whose path is the archive root, or inside it.
 
@@ -96,16 +112,24 @@ def refuse_archive_remote(remotes: Sequence[str], base_path: Path, command: str)
     leftovers forever.
     """
     root = base_path.resolve()
+    root_exists = root.exists()
     for remote in remotes:
-        if not remote.startswith("/"):
+        path = _local_path(remote)
+        if path is None:
             continue
-        resolved = Path(remote).resolve()
-        if resolved == root or resolved.is_relative_to(root):
-            raise die(
-                f"{remote} is the archive itself, or inside it, and cannot be the {command} destination.",
-                code=2,
-                fix=f"{program()} {command} P1 --remote nas:archive",
-            )
+        probe: Path | None = path
+        while probe is not None:
+            # samefile, not a text compare: APFS is case-insensitive, so
+            # `--remote` in another casing IS the archive root while resolve()
+            # hands the spelling it was given straight back. Walking the
+            # ancestors covers "inside it" too -- the root is one of them.
+            if root_exists and probe.exists() and os.path.samefile(probe, root):
+                raise die(
+                    f"{remote} is the archive itself, or inside it, and cannot be the {command} destination.",
+                    code=2,
+                    fix=f"{program()} {command} P1 --remote nas:archive",
+                )
+            probe = None if probe == probe.parent else probe.parent
 
 
 def get_remotes(remotes: Sequence[str] | None = None, command: str = "push") -> list[str]:

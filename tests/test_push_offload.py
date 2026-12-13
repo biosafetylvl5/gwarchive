@@ -2203,3 +2203,54 @@ def test_the_printed_hint_quotes_a_selector_that_holds_a_space(
     offload = run("offload", str(folder), "--remote", "nas:archive", "--json", "--path", archive)
     assert offload.exit_code == 2
     assert f"offload {quoted}" in offload.stderr
+
+
+# ---------------------------------------------------------------------------
+# Third audit round -- the guards that only held for one spelling or one moment
+# ---------------------------------------------------------------------------
+
+
+def _case_insensitive(directory: Path) -> bool:
+    """True when this filesystem folds case, so one directory has two spellings."""
+    probe = directory / "case-probe"
+    probe.write_text("")
+    try:
+        return (directory / "CASE-PROBE").exists()
+    finally:
+        probe.unlink()
+
+
+@pytest.mark.parametrize("command", ["push", "offload"])
+@pytest.mark.parametrize("form", ["path", ":local:"])
+def test_a_remote_in_another_case_is_still_the_archive(
+    archive: Path,
+    tmp_path: Path,
+    rclone: Callable[..., list[list[str]]],
+    command: str,
+    form: str,
+) -> None:
+    """The archive-as-remote guard compared Path.resolve() text.
+
+    APFS is case-insensitive, so the archive has more than one spelling and
+    resolve() hands back the spelling it was given. `offload P1 --remote
+    <archive in lowercase> --no-compress` copied the folder onto itself, rclone
+    exited 0, and every local file was deleted with no copy anywhere. The
+    `:local:` connection-string form reached the same place because it does not
+    start with a slash.
+    """
+    if not _case_insensitive(tmp_path):
+        pytest.skip("case-sensitive filesystem: this path has only one spelling")
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+    remote = str(archive).lower()
+    if form == ":local:":
+        remote = f":local:{remote}"
+
+    res = run(command, "P1", "--no-compress", "--remote", remote, "--yes", "--path", archive)
+
+    assert res.exit_code == 2
+    assert "archive itself" in res.stderr
+    assert calls == []
+    assert (folder / "doc.txt").read_text() == "body\n"
