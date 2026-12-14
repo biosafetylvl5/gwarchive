@@ -4,10 +4,11 @@ These ARE merged, for the opposite reason to push/offload: they had drifted
 byte-for-byte apart once, comment included, and three of the four things only
 one of them did were bugs in the other. Here the shared body is the guarantee."""
 
+import os
 import shlex
 from pathlib import Path
 
-from gwarchive import clock
+from gwarchive import clock, external
 from gwarchive.external import (
     RCLONE_EXCLUDES,
     rclone_or_die,
@@ -57,6 +58,7 @@ from gwarchive.sync import (
 from gwarchive.tarball import (
     archive_meta_of,
     select_version,
+    unsupported_members,
 )
 from gwarchive.tombstone import (
     _mint,
@@ -140,6 +142,27 @@ def _keep_local(
 
     if as_json:
         emit_json(results)
+
+
+def _refuse_escaping_symlinks(folder: Path, command: str) -> None:
+    """Refuse a loose copy when a symlink in the destination points outside it.
+
+    rclone does not refuse a symlink in the destination: it notices and then
+    writes through it anyway, so a planted link lets a confined agent write
+    anywhere the user can.
+    """
+    root = folder.resolve()
+    for path in unsupported_members(folder):
+        if not path.is_symlink():
+            continue
+        target = Path(os.path.realpath(path))
+        if target == root or root in target.parents:
+            continue
+        raise die(
+            f"Cannot {command} {folder.name}: {path.relative_to(folder)} is a symlink pointing outside "
+            "the folder.",
+            fix=f"rm {shlex.quote(str(path))}   # remove the link, then retry; nothing was copied",
+        )
 
 
 def fetch_folders(
@@ -286,6 +309,9 @@ def fetch_folders(
 
         version_remotes = get_recorded_remotes(version_entry) if version_entry else None
         src = resolve_fetch_source(remote, prev_remotes, cat_name, folder.name, command, version_remotes)
+        external.refuse_archive_remote([src], base_path, command)
+        if not arch:
+            _refuse_escaping_symlinks(folder, command)
         # Named before the branch so --json reports it on a dry run too.
         wanted = version_entry.get("name") if version_entry else None
         would_overwrite = bool(file_count)

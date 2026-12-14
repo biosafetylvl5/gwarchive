@@ -25,3 +25,25 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "pull wrote through a symlink planted in the destination folder"
+    description: |
+      rclone copy does not refuse a symlink in the destination: it warns and
+      writes through it anyway. A symlink planted in a folder could make an
+      ordinary pull overwrite files in any directory the user can write, and a
+      recorded remote inside the archive was copied into the folder too.
+
+      A loose copy now refuses a symlink in the folder that resolves outside it
+      and refuses a source inside the archive before rclone runs.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/download.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

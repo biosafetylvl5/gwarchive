@@ -75,6 +75,30 @@ def test_pull_and_restore_skip_past_a_stray_recorded_remote(
     assert calls[0][1] == "nas:archive/Project/P0001 Alpha"
 
 
+def test_pull_refuses_to_write_through_a_planted_symlink(
+    archive: Path, tmp_path: Path, rclone_local: list[list[str]]
+) -> None:
+    """rclone copy writes through a symlink in the destination, so an agent
+    confined to the folder could overwrite any directory the user can write.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (folder / "sub").symlink_to(outside)
+    remote = tmp_path / "remote"
+    source = remote / "Project" / "P0001 Alpha" / "sub"
+    source.mkdir(parents=True)
+    (source / "rcfile").write_text("payload\n")
+
+    result = run("pull", "P1", "--remote", str(remote), "--no-compress", "--path", archive)
+
+    assert result.exit_code != 0
+    assert "symlink" in result.stderr
+    assert [call for call in rclone_local if call[0] == "copy"] == []
+    assert not (outside / "rcfile").exists()
+
+
 def test_pull_downloads_from_remote(archive: Path, rclone: Callable[..., list[list[str]]]) -> None:
     calls = rclone()
     run("create", "P", "Alpha", "--path", archive)
