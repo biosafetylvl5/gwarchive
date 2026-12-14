@@ -464,14 +464,25 @@ def _write_by_path(
 ) -> tuple[int, int] | None:
     """The member written by path, where there is no dir_fd (Windows)."""
     target = folder / info.name
-    if info.isfile() and os.path.lexists(target) and (target.is_symlink() or not target.is_dir()):
+    occupied = os.path.lexists(target) and (target.is_symlink() or not target.is_dir())
+    if info.isdir() and occupied:
+        # tarfile's makedir swallows FileExistsError; _write_dir refuses.
+        raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), info.name)
+    if info.isfile() and occupied:
         found = target.lstat()
         prior = claimed.get((found.st_dev, found.st_ino))
         if prior is not None:
             raise _collision(prior, info, archive_name, remote_target)
         # Unlinked first, for the same hard-link reason as _write_file.
         target.unlink()
-    archive.extract(info, path=str(folder), filter="data")
+    try:
+        archive.extract(info, path=str(folder), filter="data")
+    except (OSError, tarfile.TarError, EOFError):
+        # A truncated stream leaves a partial file, as in _write_file.
+        if info.isfile():
+            with contextlib.suppress(OSError):
+                target.unlink()
+        raise
     if not info.isfile():
         return None
     found = target.stat()
@@ -601,6 +612,12 @@ def extract_archive(path: Path, folder: Path, codec: str, *, remote_target: str 
     # overwriting anything, so they are not refused. Upgrade if a member count
     # check ever needs them.
     claimed: dict[tuple[int, int], str] = {}
+    if not _FD_WALK and not hasattr(tarfile, "data_filter"):
+        # The by-path write leans on filter="data", which 3.11.0-3.11.3 lack.
+        raise die(
+            f"Restoring {path.name} here needs Python 3.11.4 or newer.",
+            fix="upgrade Python, or use the g.pyz or release binary   # nothing was written",
+        )
     folder_fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY) if _FD_WALK else -1
     try:
         try:

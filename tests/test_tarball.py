@@ -5,6 +5,7 @@ Fixtures live in conftest.py.
 
 import contextlib
 import errno
+import gzip
 import io
 import os
 import shutil
@@ -616,3 +617,75 @@ def test_without_dir_fd_the_cli_imports_and_extracts_by_path(tmp_path: Path) -> 
     assert (dest / "sub" / "x.txt").read_text() == "new"
     assert (dest / "a.txt").read_text() == "new"
     assert outside.read_text() == "old"
+
+
+def _gz(obj: Path, *members: tarfile.TarInfo, data: bytes = b"new") -> Path:
+    with tarfile.open(obj, "w:gz") as tar:
+        for info in members:
+            tar.addfile(info, io.BytesIO(data) if info.isfile() else None)
+    return obj
+
+
+@pytest.mark.skipif(not hasattr(tarfile, "data_filter"), reason='the by-path write needs filter="data"')
+def test_without_dir_fd_a_directory_member_refuses_a_file_in_its_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """tarfile's makedir swallowed FileExistsError until the 2025 security
+    releases, so the member's files would then fail one by one under a plain
+    file the fd walk refuses up front."""
+    monkeypatch.setattr(tarball, "_FD_WALK", False)
+
+    def old_makedir(_self: tarfile.TarFile, _info: tarfile.TarInfo, target: str) -> None:
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(target, 0o700)
+
+    monkeypatch.setattr(tarfile.TarFile, "makedir", old_makedir)
+    sub = tarfile.TarInfo("sub")
+    sub.type = tarfile.DIRTYPE
+    obj = _gz(tmp_path / "d.tar.gz", sub)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "sub").write_text("mine")
+
+    with pytest.raises(typer.Exit):
+        tarball.extract_archive(obj, dest, "tar.gz")
+    assert (dest / "sub").read_text() == "mine"
+
+
+@pytest.mark.skipif(not hasattr(tarfile, "data_filter"), reason='the by-path write needs filter="data"')
+def test_without_dir_fd_a_truncated_member_leaves_no_partial_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tarball, "_FD_WALK", False)
+    info = tarfile.TarInfo("big.bin")
+    info.size = 1 << 16
+    full = tmp_path / "full.tar"
+    with tarfile.open(full, "w") as tar:
+        tar.addfile(info, io.BytesIO(bytes(info.size)))
+    obj = tmp_path / "cut.tar.gz"
+    with gzip.open(obj, "wb") as out:
+        out.write(full.read_bytes()[: 512 + info.size // 2])
+    dest = tmp_path / "dest"
+    dest.mkdir()
+
+    with pytest.raises(typer.Exit):
+        tarball.extract_archive(obj, dest, "tar.gz")
+    assert list(dest.iterdir()) == []
+
+
+def test_without_dir_fd_or_the_data_filter_nothing_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """3.11.0-3.11.3 have no filter="data"; the by-path write raised TypeError."""
+    monkeypatch.setattr(tarball, "_FD_WALK", False)
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+    info = tarfile.TarInfo("a.txt")
+    info.size = 3
+    obj = _gz(tmp_path / "a.tar.gz", info)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+
+    with pytest.raises(typer.Exit):
+        tarball.extract_archive(obj, dest, "tar.gz")
+    assert "3.11.4" in capsys.readouterr().err
+    assert list(dest.iterdir()) == []

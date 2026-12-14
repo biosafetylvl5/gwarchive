@@ -58,7 +58,7 @@ PATCHED = {
     "clock": {"today", "now_stamp", "archive_stamp"},
     "external": {"run_rclone", "run_zstd", "run_pokeget", "run_git", "run_agent"},
     "forge": {"request"},
-    "tarball": {"pick_codec", "create_archive", "_vet_member"},
+    "tarball": {"pick_codec", "create_archive", "_vet_member", "_FD_WALK"},
 }
 
 
