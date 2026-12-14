@@ -22,7 +22,10 @@ words:
   - COMMITIZEN
   - commitizen
   - configparser
+  - CREAT
   - cwd
+  - rcfile
+  - WRONLY
   - dateparser
   - direnv
   - distpath
