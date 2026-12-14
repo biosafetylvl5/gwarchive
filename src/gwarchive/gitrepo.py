@@ -31,6 +31,7 @@ from pathlib import Path
 from gwarchive import clock, external
 from gwarchive.forge import TOPIC, Forge, ForgeError, GitConfig, url_host
 from gwarchive.naming import _reserved_path, folder_prefix
+from gwarchive.paths import parts_below
 
 MAX_NAME = 100
 DESCRIPTION_HEAD = "gwarchive: "
@@ -407,11 +408,9 @@ def _read_config(path: Path, timeout: float | None = None) -> tuple[dict[str, li
 
 
 def _within(path: Path, root: Path) -> bool:
-    try:
-        path.resolve().relative_to(root.resolve())
-    except ValueError:
-        return False
-    return True
+    # By inode: git prints the on-disk case, while a folder typed in another
+    # case keeps that spelling through resolve(), so relative_to says "outside".
+    return parts_below(path, root) is not None
 
 
 def discover(folder: Path, cfg: GitConfig) -> list[Repo]:

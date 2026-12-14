@@ -1744,6 +1744,22 @@ def test_a_gitfile_into_another_folders_repository_is_skipped(
     assert "gwarchive.git.repo" not in git(tool, "config", "--list")
 
 
+def test_a_folder_typed_in_another_case_still_finds_its_repositories(
+    archive: Path, alpha: Path, server: Server, remote: Path
+) -> None:
+    """git prints the on-disk case; a path typed otherwise kept its spelling
+    through resolve(), so every repository read as outside the folder.
+    """
+    typed = Path(str(archive).swapcase())
+    if not typed.exists():
+        pytest.skip("requires a case-insensitive filesystem")
+    res = run("push", "P1", "--remote", remote, "--json", "--path", typed)
+    assert res.exit_code == 0, res.stderr
+    (entry,) = json.loads(res.stdout)
+    assert by_path(entry)["src/tool"]["skipped"] is None
+    assert "p0001--src--tool" in server.repos
+
+
 def test_skipped_repositories_do_not_block_offload(
     archive: Path, alpha: Path, server: Server, remote: Path, gzip_codec: None
 ) -> None:
