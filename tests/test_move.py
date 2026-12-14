@@ -717,3 +717,58 @@ def test_a_failed_approval_relocation_reports_cleanly_after_the_move(archive: Pa
     assert "Moved" in result.stdout
     assert "Could not carry its agent approval" in result.stderr
     assert (archive / "Archive" / "P0001 Alpha").is_dir()
+
+
+def test_a_symlinked_base_still_refuses_to_bury_a_folder(
+    archive: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With GWARCHIVE_BASE a symlink, string rel() called a real target
+    outside the archive, so a prefixed folder was buried in another folder.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    run("create", "P", "Beta", "--path", archive)
+    link = tmp_path / "link"
+    link.symlink_to(archive, target_is_directory=True)
+    monkeypatch.setenv("GWARCHIVE_BASE", str(link))
+    target = archive / "Project" / "P0002 Beta"
+    result = run("mv", "P1", f"{target}{os.sep}")
+    assert result.exit_code == 2
+    assert "would sit inside a folder" in result.stderr
+    assert (archive / "Project" / "P0001 Alpha").is_dir()
+
+
+def test_a_case_variant_base_still_refuses_moving_a_folder_into_itself(
+    archive: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A base typed in another case made resolve() text comparisons miss that
+    the target was inside the source, and shutil.move nested it in itself.
+    """
+    if not _fs_is_case_insensitive(archive):
+        pytest.skip("requires a case-insensitive filesystem")
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    sub = folder / "sub"
+    sub.mkdir()
+    monkeypatch.setenv("GWARCHIVE_BASE", str(archive).upper())
+    result = run("mv", "P1", f"{sub}{os.sep}")
+    assert result.exit_code == 1
+    assert "inside itself" in result.stderr
+    assert not (sub / "P0001 Alpha").exists()
+    assert folder.is_dir()
+
+
+def test_a_case_variant_source_does_not_block_its_own_move(
+    archive: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source path typed in another case failed its own prefix guard with
+    'already taken by' the folder being moved.
+    """
+    if not _fs_is_case_insensitive(archive):
+        pytest.skip("requires a case-insensitive filesystem")
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    monkeypatch.setenv("GWARCHIVE_BASE", str(archive).upper())
+    result = run("mv", str(folder), "Archive")
+    assert result.exit_code == 0, result.stderr
+    assert (archive / "Archive" / "P0001 Alpha").is_dir()
+    assert not (archive / "Project" / "P0001 Alpha").exists()

@@ -21,7 +21,7 @@ import typer
 from gwarchive import clock
 from gwarchive.naming import (
     CATEGORIES,
-    CATEGORY_NAMES,
+    CATEGORY_BY_NAME,
     SUBFOLDER_RE,
     category_letter_for,
     folder_descriptor,
@@ -36,7 +36,7 @@ from gwarchive.paths import (
     allocate_subnumber,
     display,
     find_folders_by_prefix,
-    rel,
+    parts_below,
     resolve_prefix,
     same_entry,
 )
@@ -205,13 +205,11 @@ def resolve_destination(
 
 def check_not_nested(source_path: Path, target: Path) -> None:
     """Refuse to move a folder into itself, or onto one of its own ancestors."""
-    source_resolved = source_path.resolve()
-    target_resolved = target.resolve()
-    if source_resolved == target_resolved:
+    if same_entry(source_path, target) and source_path.name == target.name:
         raise die(f"Source and destination are the same: {source_path}")
-    if source_resolved in target_resolved.parents:
+    if any(same_entry(source_path, ancestor) for ancestor in target.parents):
         raise die(f"Cannot move {source_path.name} inside itself")
-    if target_resolved in source_resolved.parents:
+    if any(same_entry(target, ancestor) for ancestor in source_path.parents):
         # A destination that resolves to an ancestor of the source -- the
         # descriptors ".", ".." and "" all used to land here -- made
         # check_no_overwrite's --force rmtree the directory the source itself
@@ -267,9 +265,9 @@ def check_prefix_available(target: Path, base_path: Path, source_path: Path, *, 
     outside it is on no scanned level, so nesting it there hides nothing.
     """
     prefix = folder_prefix(target.name)
-    target_parent = rel(target.parent, base_path)
-    at_category_level = target_parent in CATEGORY_NAMES
-    inside_archive = not target_parent.startswith("..")
+    parts = parts_below(target.parent, base_path)
+    inside_archive = parts is not None
+    at_category_level = parts is not None and len(parts) == 1 and parts[0].upper() in CATEGORY_BY_NAME
 
     if prefix and not at_category_level and inside_archive and source_path.is_dir():
         # find, list and allocate_number scan one level under a category, so a
@@ -294,9 +292,8 @@ def check_prefix_available(target: Path, base_path: Path, source_path: Path, *, 
         warn(f"{target.name} has no GWArchive prefix -- 'verify' will flag it.")
         return
 
-    source_resolved = source_path.resolve()
     for existing in find_folders_by_prefix(prefix, base_path):
-        if moving and existing.resolve() == source_resolved:
+        if moving and same_entry(existing, source_path):
             continue
         raise die(
             f"{prefix} is already taken by {display(existing, base_path)}\n"
