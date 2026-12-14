@@ -464,6 +464,8 @@ def discover(folder: Path, cfg: GitConfig) -> list[Repo]:
                 ):
                     repo.skipped = f"already there (remote {key[7:-4]} is on the server)"
                     break
+        if not repo.skipped and not _within(common, folder):
+            repo.skipped = "repository outside this folder"
         if not repo.skipped:
             # A `.git` that is a symlink or a file naming an ancestor's git
             # dir makes two paths one repository, and one stored name.

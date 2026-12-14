@@ -42,3 +42,26 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a gitfile into another folder's repository is skipped"
+    description: |
+      A `.git` file or symlink in one folder naming another archive folder's
+      git directory made push write `gwarchive.git.repo` into that folder's
+      repository and push its history under the wrong name; `--wip` could even
+      write commit objects there.
+
+      Discovery now skips any repository whose common git directory resolves
+      outside the folder being processed. Submodules under the folder's own
+      `.git/modules` stay inside it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

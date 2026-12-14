@@ -1704,6 +1704,26 @@ def test_worktrees_are_skipped_inside_and_outside_the_folder(
     assert set(server.repos) == {"p0001--src--tool"}
 
 
+def test_a_gitfile_into_another_folders_repository_is_skipped(
+    archive: Path, alpha: Path, remote: Path, server: Server
+) -> None:
+    """A `.git` file in one folder must not reach another folder's repository."""
+    tool = alpha / "src" / "tool"
+    assert run("create", "P", "Beta", "--path", archive).exit_code == 0
+    beta = archive / "Project" / "P0002 Beta"
+    planted = beta / "planted"
+    planted.mkdir()
+    (planted / ".git").write_text(f"gitdir: {tool / '.git'}\n")
+
+    res = run("push", "P2", "--remote", remote, "--json", "--path", archive)
+
+    assert res.exit_code == 0, res.stderr
+    (entry,) = json.loads(res.stdout)
+    assert by_path(entry)["planted"]["skipped"] == "repository outside this folder"
+    assert server.repos == {}
+    assert "gwarchive.git.repo" not in git(tool, "config", "--list")
+
+
 def test_skipped_repositories_do_not_block_offload(
     archive: Path, alpha: Path, server: Server, remote: Path, gzip_codec: None
 ) -> None:
