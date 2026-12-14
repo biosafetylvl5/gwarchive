@@ -887,20 +887,66 @@ def test_an_approved_config_made_unreadable_is_refused(
     assert launches == []
 
 
-def test_renaming_a_revoked_folder_keeps_it_revoked(
-    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+@pytest.mark.parametrize(
+    ("operation", "args"),
+    [
+        ("rename", ("P0001", "Renamed")),
+        ("mv", ("P0001", "Archive")),
+        ("oldify", ("P0001", "--date", "2026-01-01")),
+    ],
+)
+def test_moving_a_revoked_folder_keeps_it_revoked(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    launches: list[dict[str, Any]],
+    operation: str,
+    args: tuple[str, ...],
 ) -> None:
     """The store is keyed by absolute path, so the record used to stay behind.
 
     A folder whose `.access.toml` was deleted is `revoked` -- a refusal. A
-    rename left the record under the old path, so the next launch read
-    `absent` and started on the default profile without asking.
+    move left the record under the old path, so the next launch read `absent`
+    and started on the default profile without asking.
     """
     access(folder, 'profile = "plain"\n')
     assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
     (folder / ".access.toml").unlink()
-    assert run("rename", "P0001", "Renamed", "--path", archive).exit_code == 0
+    assert run(operation, *args, "--path", archive).exit_code == 0
 
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 2
+    assert "gone or unreadable" in result.output
+    assert launches == []
+
+
+def test_a_dry_run_does_not_move_a_revoked_folders_approval(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """A dry run writes nothing -- including the approval store."""
+    access(folder, 'profile = "plain"\n')
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
+    (folder / ".access.toml").unlink()
+
+    assert run("mv", "P0001", "Archive", "--dry-run", "--path", archive).exit_code == 0
+    assert [item["folder"] for item in records("--path", archive)] == [str(folder.resolve())]
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 2
+    assert "gone or unreadable" in result.output
+    assert launches == []
+
+
+def test_a_copy_does_not_inherit_the_folders_approval(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """A copy is a new thing with no approval of its own."""
+    access(folder, 'profile = "plain"\n')
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
+    (folder / ".access.toml").unlink()
+
+    assert run("cp", "P0001", "Archive", "--path", archive).exit_code == 0
+    assert [item["folder"] for item in records("--path", archive)] == [str(folder.resolve())]
+    assert plan("agent", "A0001", "--path", archive)["approval"] == "absent"
     result = run("agent", "P0001", "--path", archive)
     assert result.exit_code == 2
     assert "gone or unreadable" in result.output
