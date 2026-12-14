@@ -21,3 +21,25 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a directory named like a prefix in the cwd could take over a selector"
+    description: |
+      A selector was tried as a path before as a prefix, so a directory named
+      `P1` left in the current folder stole `g agent P1` and `--approve` from
+      the archive's P0001, and a share of `P2` was refused as a relative path
+      whenever `P2/` existed there.
+
+      A selector that is a valid prefix is now always resolved as one, in both
+      the folder selector and shares.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

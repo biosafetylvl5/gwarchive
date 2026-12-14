@@ -29,7 +29,7 @@ from rich.text import Text
 
 from gwarchive import agentconf, external, output
 from gwarchive.agentconf import ACCESS_NAME, USER_CONFIG_NAME, ConfigError
-from gwarchive.naming import CATEGORIES, TOMBSTONE_NAME, folder_prefix
+from gwarchive.naming import CATEGORIES, TOMBSTONE_NAME, folder_prefix, normalize_prefix
 from gwarchive.options import (
     AgentProfile,
     AgentSelector,
@@ -82,7 +82,7 @@ def _folder_for(selector: str | None, base_path: Path) -> tuple[Path, str]:
     """
     if selector:
         candidate = Path(selector).expanduser()
-        if candidate.is_dir():
+        if not normalize_prefix(selector) and candidate.is_dir():
             parts = parts_below(candidate.resolve(), base_path)
             if not parts:
                 raise die(f"{selector} is not inside the archive", code=2)
@@ -201,7 +201,7 @@ def _shared_paths(selectors: list[str] | None, base_path: Path) -> list[str]:
     out = []
     for selector in selectors or []:
         candidate = Path(selector).expanduser()
-        if candidate.is_dir():
+        if not normalize_prefix(selector) and candidate.is_dir():
             # A path, as the folder selector already accepts -- but it has to
             # be ABSOLUTE and it has to name a FOLDER. Decided rather than
             # left open: the value of this vocabulary is that a grant is a

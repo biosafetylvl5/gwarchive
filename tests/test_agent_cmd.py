@@ -706,6 +706,31 @@ def test_a_path_selector_keeps_the_on_disk_case(
     assert launches == []
 
 
+def test_a_planted_directory_does_not_take_over_a_prefix_selector(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    launches: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A directory named like a prefix in the cwd used to win over the archive folder.
+
+    Standing in P0002 Beta, `g agent P1` launched P0002 because `P1/` exists
+    there, and `--with P2` was refused as a relative path for the same reason.
+    """
+    run("create", "P", "Beta", "--path", archive)
+    beta = archive / "Project" / "P0002 Beta"
+    (beta / "P1").mkdir()
+    (beta / "P2").mkdir()
+    monkeypatch.chdir(beta)
+
+    run("agent", "P1", "--path", archive)
+    assert launches[0]["cwd"] == folder
+
+    payload = plan("agent", "P0001", "--profile", "sharing", "--with", "P2", "--path", archive)
+    assert payload["shares"] == [str(beta.absolute())]
+
+
 def test_a_missed_selector_reports_once(archive: Path, user_config: Path) -> None:
     """Two messages in different words for one typo is one too many."""
     result = run("agent", "P9999", "--path", archive)
