@@ -126,9 +126,9 @@ def resolve_prefix(prefix: str, base_path: Path, quiet: bool = False) -> Path | 
     """
     normalized = normalize_prefix(prefix)
     if not normalized:
-        if not quiet:
-            error(f"Not a valid prefix: {prefix}  (expected e.g. P1, P01 or P0001)")
-        return None
+        if quiet:
+            return None
+        raise die(f"Not a valid prefix: {prefix}  (expected e.g. P1, P01 or P0001)", code=2)
 
     matches = find_folders_by_prefix(normalized, base_path)
     if not matches:

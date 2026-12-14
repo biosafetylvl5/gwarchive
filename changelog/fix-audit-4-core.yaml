@@ -110,3 +110,22 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a malformed prefix is refused as invalid input with exit 2"
+    description: |
+      `rename Q1 x`, `mksub zz x` and similar commands printed 'Not a valid
+      prefix' and exited 1, while the documented contract is that invalid
+      input exits 2. An invalid prefix now exits 2; the `cd` shell wrapper
+      only checks for a non-zero status.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/paths.py
+        - tests/test_cli.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
