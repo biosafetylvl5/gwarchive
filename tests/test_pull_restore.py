@@ -129,6 +129,33 @@ def test_restore_refuses_a_recorded_remote_that_is_not_this_folders_mirror(
     assert not (folder / "id_ed25519").exists()
 
 
+@pytest.mark.parametrize("command", ["pull", "restore"])
+def test_pull_and_restore_accept_a_recorded_remote_naming_only_the_root(
+    command: str,
+    archive: Path,
+    rclone: Callable[..., list[list[str]]],
+) -> None:
+    """`--remote nas:` records `nas:Project/P0001 Alpha`; the colon prefix is
+    on the category component, not a separate path component.
+    """
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    tombstone.write_tombstone(
+        folder,
+        {
+            "prefix": "P0001",
+            "offloaded_at": "2026-01-01T00:00:00",
+            "remotes": ["nas:Project/P0001 Alpha"],
+        },
+    )
+
+    result = run(command, "P1", "--path", archive)
+
+    assert result.exit_code == 0
+    assert calls[0][1] == "nas:Project/P0001 Alpha"
+
+
 def test_pull_refuses_to_write_through_a_planted_symlink(
     archive: Path, tmp_path: Path, rclone_local: list[list[str]]
 ) -> None:

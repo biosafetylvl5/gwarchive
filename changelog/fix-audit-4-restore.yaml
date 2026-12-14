@@ -115,3 +115,23 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a legitimate restore from a bare-root remote was refused as outside the mirror shape"
+    description: |
+      `remote_folder_target("nas:", ...)` produces `nas:Project/P0001 Alpha`,
+      putting the remote's colon prefix on the category component. Splitting on
+      slashes saw a non-category parent and refused a valid recorded source.
+
+      The category component now drops any `name:` prefix before matching.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/sync.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

@@ -344,7 +344,9 @@ def _recorded_source(value: str, folder_name: str, command: str) -> str:
     and have restore copy it in. Only the shape push writes is accepted.
     """
     parts = value.rstrip("/").split("/")
-    parent = parts[-2] if len(parts) >= 2 else ""
+    # A bare-root remote records `nas:Project/P0001 Alpha`: the colon prefix
+    # sits on the category component, not in a path component of its own.
+    parent = parts[-2].rpartition(":")[2] if len(parts) >= 2 else ""
     last = parts[-1] if parts else ""
     prefix = folder_prefix(folder_name)
     carries_prefix = last == folder_name if prefix is None else folder_prefix(last) == prefix
