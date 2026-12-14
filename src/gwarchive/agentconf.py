@@ -485,7 +485,6 @@ def resolve(
     shares: Sequence[str] = (),
     shares_rw: Sequence[str] = (),
     args: Sequence[str] = (),
-    ports: Sequence[int] = (),
 ) -> Resolution:
     """Settle user config, folder config and command line into one answer.
 
@@ -517,7 +516,7 @@ def resolve(
         shares=(*folder.share, *shares),
         shares_rw=(*folder.share_rw, *shares_rw),
         args=(*folder.args, *args),
-        ports=(*folder.ports, *ports),
+        ports=folder.ports,
     )
 
 
