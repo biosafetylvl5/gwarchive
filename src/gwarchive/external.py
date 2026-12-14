@@ -233,7 +233,6 @@ def rclone_or_die(
     args: Sequence[str],
     description: str,
     *,
-    capture_output: bool = False,
     status: str | None = None,
     fix: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
@@ -243,7 +242,7 @@ def rclone_or_die(
     piped output and --json stay byte-identical to a run without one.
     """
     with spinner(status):
-        proc = run_rclone(args, capture_output=capture_output)
+        proc = run_rclone(args)
     if proc.returncode != 0:
         raise die(f"Could not {description}:\n{tail(proc, 'rclone')}", fix=fix)
     return proc
