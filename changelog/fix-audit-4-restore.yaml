@@ -47,3 +47,26 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a planted tombstone remote made restore copy any directory into the folder"
+    description: |
+      A recorded remote was trusted verbatim, so an agent able to write its
+      folder's tombstone could set it to a home directory and have the next
+      restore copy that directory in for the agent to read.
+
+      A source recorded in the tombstone, at folder or version level, is now
+      accepted only when its last two path components are a category and a
+      name carrying this folder's prefix. Otherwise restore refuses with exit
+      2 and points at `--remote`, which stays trusted.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/sync.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

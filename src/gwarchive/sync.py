@@ -336,6 +336,27 @@ def offload_summary(
     return summary
 
 
+def _recorded_source(value: str, folder_name: str, command: str) -> str:
+    """Accept a tombstone-recorded mirror path, refusing any other directory.
+
+    The tombstone lives inside the folder, so anything able to write there can
+    point a recorded remote at a home directory or another project's mirror
+    and have restore copy it in. Only the shape push writes is accepted.
+    """
+    parts = value.rstrip("/").split("/")
+    parent = parts[-2] if len(parts) >= 2 else ""
+    last = parts[-1] if parts else ""
+    prefix = folder_prefix(folder_name)
+    carries_prefix = last == folder_name if prefix is None else folder_prefix(last) == prefix
+    if parent not in CATEGORY_NAMES or not carries_prefix:
+        raise die(
+            f"{TOMBSTONE_NAME} records a remote that is not this folder's mirror path: {value!r}",
+            code=2,
+            fix=f"{program()} {command} {shlex.quote(prefix or folder_name)} --remote nas:archive",
+        )
+    return value
+
+
 def resolve_fetch_source(
     remote: str | None,
     prev_remotes: Sequence[str],
@@ -360,11 +381,11 @@ def resolve_fetch_source(
     if version_remotes:
         usable = [r for r in version_remotes if is_remote_target(r)]
         if usable:
-            return usable[-1]
+            return _recorded_source(usable[-1], folder_name, command)
     if prev_remotes:
         usable = [r for r in prev_remotes if is_remote_target(r)]
         if usable:
-            return usable[-1]
+            return _recorded_source(usable[-1], folder_name, command)
         return validate_remote_target(str(prev_remotes[0]), f"recorded in {TOMBSTONE_NAME}", command)
     return remote_folder_target(get_remotes(None, command)[0], category, folder_name)
 

@@ -75,6 +75,60 @@ def test_pull_and_restore_skip_past_a_stray_recorded_remote(
     assert calls[0][1] == "nas:archive/Project/P0001 Alpha"
 
 
+@pytest.mark.parametrize("where", ["folder", "version"])
+def test_restore_refuses_a_recorded_remote_that_is_not_this_folders_mirror(
+    where: str,
+    archive: Path,
+    tmp_path: Path,
+    rclone_local: list[list[str]],
+) -> None:
+    """A tombstone can name any local directory as its remote; restore must not
+    copy it (or an archive beside it) into the folder.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    secret = tmp_path / "secret"
+    secret.mkdir()
+    (secret / "id_ed25519").write_text("PRIVATE KEY\n")
+    base_meta: dict[str, object] = {
+        "prefix": "P0001",
+        "offloaded_at": "2026-01-01T00:00:00",
+    }
+    if where == "folder":
+        base_meta["remotes"] = [str(secret)]
+    else:
+        remote_dir = secret / "not-a-category" / "P0001 Alpha"
+        remote_dir.mkdir(parents=True)
+        name = "P0001 Alpha.20260101-000001.tar.gz"
+        with tarfile.open(secret / "not-a-category" / name, "w:gz") as tar:
+            info = tarfile.TarInfo("id_ed25519")
+            payload = b"PRIVATE KEY\n"
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
+        base_meta["remotes"] = [str(remote_dir)]
+        base_meta["archive"] = {
+            "format": "tar.gz",
+            "keep": 1,
+            "versions": [
+                {
+                    "name": name,
+                    "format": "tar.gz",
+                    "member_count": 1,
+                    "remotes": [str(remote_dir)],
+                }
+            ],
+        }
+    tombstone.write_tombstone(folder, base_meta)
+
+    result = run("restore", "P1", "--yes", "--path", archive)
+
+    assert result.exit_code == 2
+    assert str(secret) in result.stderr
+    assert "--remote" in result.stderr
+    assert rclone_local == []
+    assert not (folder / "id_ed25519").exists()
+
+
 def test_pull_refuses_to_write_through_a_planted_symlink(
     archive: Path, tmp_path: Path, rclone_local: list[list[str]]
 ) -> None:
