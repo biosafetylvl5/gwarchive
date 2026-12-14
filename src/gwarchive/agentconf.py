@@ -851,10 +851,15 @@ def _write_approvals(path: Path, records: Mapping[str, Mapping[str, str]]) -> No
 
     Every caller reads, changes and rewrites the whole mapping, and nothing
     locks it. Two at once -- an `approve` in one terminal during a `prune` in
-    another -- and the later write wins; the loser's approval is asked for
-    again, or its stale record survives until the next prune. Both are the
-    safe direction, which is why there is no lock.
+    another -- and the later write wins. That is mostly harmless, since the
+    loser's approval is asked for again or its stale record survives until the
+    next prune. But an `approve` that read the store before a
+    `relocate_approval` writes back its stale copy and loses the move,
+    turning a `revoked` moved folder into `absent`, which launches.
     """
+    # shortcut: last writer wins, so a concurrent approve can overwrite
+    # relocate_approval's move and turn a revoked folder absent. Reread and
+    # merge at the write, or add a lock, if concurrent writers are ever reported.
     fd, tmp_name = tempfile.mkstemp(prefix=f".{APPROVALS_NAME}.tmp-", dir=path.parent)
     try:
         os.fchmod(fd, 0o600)
