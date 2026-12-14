@@ -1008,7 +1008,7 @@ def test_offload_dry_run_creates_nothing_on_the_server_and_writes_nothing_locall
     (tool / "README").write_text("dirty\n")
     before = _git_state(tool)
     objects = git(tool, "count-objects", "-v")
-    res = run("offload", "P1", "--remote", remote, "--dry-run", "--wip", "--json", "--path", archive)
+    res = run("offload", "P1", "--remote", remote, "--dry-run", "--wip", "--json", "--yes", "--path", archive)
     assert res.exit_code == 0, res.stderr
     (dry,) = json.loads(res.stdout)
     # GETs are pre-flight, and expected: the dry run still asks the server.
