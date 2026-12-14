@@ -43,3 +43,24 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a linked sibling could take over the on-disk name of the folder"
+    description: |
+      `_on_disk_name` matched directory entries to the folder's inode with
+      `entry.stat()`, which follows symlinks. After `g cp P0001 Project
+      --link`, the P0002 symlink sibling could match first, so launching from
+      inside P0001 used P0002's name and path.
+
+      Directory entries are now stat'ed without following symlinks.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

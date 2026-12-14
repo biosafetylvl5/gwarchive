@@ -706,6 +706,23 @@ def test_a_path_selector_keeps_the_on_disk_case(
     assert launches == []
 
 
+def test_a_linked_sibling_does_not_take_over_the_folders_identity(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `cp --link` sibling is a symlink; the on-disk name match must not follow it.
+
+    Directory order put P0002 before P0001, so entry.stat() followed the link
+    and chose P0002's name and path for P0001's folder.
+    """
+    run("cp", "P0001", "Project", "--link", "--path", archive)
+    monkeypatch.chdir(folder)
+    payload = plan("agent", "--path", archive)
+    assert Path(payload["folder"]) == folder
+
+
 def test_a_planted_directory_does_not_take_over_a_prefix_selector(
     archive: Path,
     folder: Path,

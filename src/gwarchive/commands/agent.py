@@ -140,7 +140,7 @@ def _on_disk_name(directory: Path, name: str) -> str:
         with os.scandir(directory) as entries:
             for entry in entries:
                 try:
-                    if os.path.samestat(entry.stat(), stat):
+                    if os.path.samestat(entry.stat(follow_symlinks=False), stat):
                         return entry.name
                 except OSError:
                     continue
