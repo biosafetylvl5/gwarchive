@@ -339,7 +339,7 @@ def _vet_member(info: tarfile.TarInfo, folder: Path) -> str | None:
     return "local"
 
 
-def extract_archive(path: Path, folder: Path, codec: str) -> int:
+def extract_archive(path: Path, folder: Path, codec: str, *, remote_target: str | None = None) -> int:
     """Unpack ``path`` into ``folder``. Returns the members it accounted for.
 
     That is every member written plus every one refused for being the member
@@ -400,10 +400,12 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
                                 raise die(
                                     f"{path.name} holds {prior} and {info.name}, which are one file here.",
                                     fix=(
-                                        f"tar -xf {shlex.quote(path.name)}"
-                                        f" -C {shlex.quote(str(folder))}"
-                                        "   # on a case-sensitive filesystem: the archive came from one,"
-                                        " so both members are real"
+                                        f"rclone copyto {shlex.quote(remote_target or path.name)}"
+                                        f" {shlex.quote(path.name)}"
+                                        f" && tar -xf {shlex.quote(path.name)}"
+                                        " -C /path/on/a/case-sensitive/volume"
+                                        "   # fetch the object again and extract onto a case-sensitive"
+                                        " volume: the archive came from one, so both members are real"
                                     ),
                                 )
                         target.unlink()

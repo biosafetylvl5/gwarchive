@@ -370,6 +370,33 @@ def test_extraction_refuses_two_members_this_volume_folds_into_one(
     assert "case-sensitive" in err
 
 
+def test_the_collision_hint_says_to_fetch_the_object_again(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The old hint named the staged object already gone by the time it
+    printed, and pointed tar -C at the same case-folding folder.
+    """
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    if not _folds_case(dest):
+        pytest.skip("needs a filesystem that folds case")
+    obj = tmp_path / "both.tar.gz"
+    with tarfile.open(obj, "w:gz") as tar:
+        for name, payload in (("Notes.txt", b"upper\n"), ("notes.txt", b"lower\n")):
+            info = tarfile.TarInfo(name)
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
+    remote = "nas:archive/Project/P0001 Alpha.20260101-000001.tar.gz"
+
+    with pytest.raises(typer.Exit):
+        tarball.extract_archive(obj, dest, "tar.gz", remote_target=remote)
+
+    err = capsys.readouterr().err
+    assert f"rclone copyto '{remote}' both.tar.gz" in err
+    assert "tar -xf both.tar.gz -C /path/on/a/case-sensitive/volume" in err
+    assert str(dest) not in err
+
+
 def test_extraction_replaces_a_symlink_that_collides_with_a_written_member(
     tmp_path: Path,
 ) -> None:

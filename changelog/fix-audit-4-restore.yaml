@@ -135,3 +135,25 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "the case-collision hint named a deleted staged archive and the same folding folder"
+    description: |
+      The hint told the user to run `tar -xf` on the staged object, which was
+      already gone when the message printed, and to extract into the same
+      case-folding folder, overwriting one of the two members again.
+
+      It now shows `rclone copyto` for the recorded remote object followed by
+      `tar -xf` into a directory on a case-sensitive volume.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - src/gwarchive/sync.py
+        - tests/test_tarball.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

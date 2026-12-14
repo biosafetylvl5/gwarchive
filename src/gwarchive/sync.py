@@ -212,7 +212,7 @@ def pull_archive(
                         else f"rclone lsl {remote_root_of(target)}   # this is the only recorded copy"
                     ),
                 )
-        accounted = tarball.extract_archive(staged, folder, codec)
+        accounted = tarball.extract_archive(staged, folder, codec, remote_target=target)
 
     expected = _mint(entry, "member_count")
     if expected is not None and accounted != expected:
