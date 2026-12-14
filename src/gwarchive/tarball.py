@@ -18,7 +18,7 @@ The object extension is the codec's own on purpose. Lose the tombstone entirely
 and `zstd -d < x.tar.zst | tar -tvf -` is still a complete recovery path, which
 would not be true if the codec lived only in JSON.
 
-This is a SEAM module (with `clock` and `external`): the suite patches
+This is a SEAM module (with `clock`, `external` and `forge`): the suite patches
 pick_codec and create_archive, so callers import the MODULE and write
 tarball.pick_codec().
 """
