@@ -502,7 +502,7 @@ def verify(
     if report:
         write_verify_report(report, base_path, issues)
         if not as_json:
-            # Stdout is carrying a JSON document; a receipt would break it.
+            # Under --json, stdout is the JSON document; a receipt would break it.
             note(f"Report saved to {report}")
 
     if errors:

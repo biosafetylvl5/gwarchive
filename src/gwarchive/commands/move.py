@@ -94,9 +94,9 @@ def _relocate(
 
     if same:
         # A case-only or Unicode-normalisation-only rename: target is already
-        # "taken", by the source itself. os.rename is what actually performs
-        # that rename on a volume that folds them; check_no_overwrite's
-        # --force path would otherwise rmtree the very directory being renamed.
+        # "taken", by the source itself. check_no_overwrite refuses a
+        # same-entry target even under --force, so os.rename is what performs
+        # that rename on a volume that folds them.
         run_fs(f"{op} {source.name}", os.rename, source, target)
     else:
         check_no_overwrite(target, base_path, force, source, fix=fix)

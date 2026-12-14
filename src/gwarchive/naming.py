@@ -28,7 +28,7 @@ CATEGORIES = {
 
 
 CATEGORY_LETTERS = "".join(CATEGORIES)
-# The directory names, as a set: four places test membership against them.
+# The directory names, as a set: two places test membership against them.
 CATEGORY_NAMES = frozenset(CATEGORIES.values())
 # Upper-cased, so a category name resolves back to its letter in any casing.
 CATEGORY_BY_NAME = {name.upper(): letter for letter, name in CATEGORIES.items()}
@@ -157,8 +157,8 @@ def _reserved_member(name: str) -> bool:
 
     The one definition of the rule, and per-component rather than per-leaf on
     purpose -- ``.gwarchive-cache/junk`` has an innocent leaf name. See
-    AGENTS.md, "Agents", for the three independent mechanisms that strip this
-    namespace. Applied on the way in *and* out: an archive may not be one we
+    AGENTS.md, "Agents", for the mechanisms that strip this namespace.
+    Applied on the way in *and* out: an archive may not be one we
     wrote. ``_reserved_path`` takes a path.
 
     Folded first, because the filesystems this writes to are not all

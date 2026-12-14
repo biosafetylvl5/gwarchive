@@ -89,7 +89,7 @@ module resolve through its globals, so they need nothing.
 table omits — **add a new test double, add it there.**
 
 The failure is silent: CI has no zstd, so a bypassed `pick_codec` patch still
-returns `"tar.gz"` and all 23 `gzip_codec` tests pass with their seam dead.
+returns `"tar.gz"` and every `gzip_codec` test passes with its seam dead.
 
 ## Conventions
 
@@ -118,7 +118,7 @@ returns `"tar.gz"` and all 23 `gzip_codec` tests pass with their seam dead.
   cannot delete local files. The reasoning is in `commands/upload.py`.
 - **`pull` and `restore` share one body**: they drifted apart once, and three of
   four differences were bugs.
-- **`clock.py` is 12 lines and stays its own module.** It is a seam; merged into
+- **`clock.py` stays its own module.** It is a seam; merged into
   `naming`, rule 2 would cover a module everything from-imports.
 - **`.ruff.toml` is standalone**, and a `[tool.ruff]` table in pyproject would
   be ignored silently; see the comment in `pyproject.toml`.
@@ -211,11 +211,13 @@ our declarative keys is `foreign` and treated as absent: the name is ordinary
 and unreserved, so another tool's file must not break the command.
 
 **`.access.toml` is deliberately outside the `.gwarchive-*` namespace.**
-Members of that namespace are stripped by three independent mechanisms —
-`RCLONE_EXCLUDES`, the tar member filter, and the staging walk — and this file
-is meant to travel with its folder. `tests/test_agent_roundtrip.py` has one
-test per mechanism. Renaming it into that namespace would silently stop it
-syncing, and only on someone else's machine.
+Members of that namespace are dropped from the loose-file path by
+`RCLONE_EXCLUDES` and from the compressed path by the tar member filter,
+refused again on extraction, and skipped by the offload snapshot and delete
+walks in `sync.py`. This file is meant to travel with its folder;
+`tests/test_agent_roundtrip.py` covers both transfer paths. Renaming it into
+that namespace would silently stop it syncing, and only on someone else's
+machine.
 
 Because it travels, it may have been written elsewhere, so **approvals are not
 optional**. States are `absent` / `unapproved` / `stale` / `revoked` / `ok`.
