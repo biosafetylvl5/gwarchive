@@ -696,3 +696,24 @@ def test_dot_source_from_inside_a_folder_relocates_that_folder(
     else:
         assert folder.is_dir()
         assert (archive / "Archive" / "A0001 Alpha" / "doc.txt").is_file()
+
+
+def test_a_failed_approval_relocation_reports_cleanly_after_the_move(archive: Path, folder: Path) -> None:
+    """An unwritable approval store used to escape as a traceback after the
+    folder moved, with no 'Moved' line at all.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    state = Path(os.environ["XDG_STATE_HOME"]) / "gwarchive"
+    state.mkdir(parents=True)
+    store = state / "agent-approvals.json"
+    store.write_text(f'{{"{folder.resolve()}": {{"digest": "x"}}}}\n')
+    state.chmod(0o500)
+    try:
+        result = run("mv", "P1", "Archive", "--path", archive)
+    finally:
+        state.chmod(0o700)
+    assert result.exit_code == 1
+    assert "Traceback" not in (result.stderr + result.stdout)
+    assert "Moved" in result.stdout
+    assert "Could not carry its agent approval" in result.stderr
+    assert (archive / "Archive" / "P0001 Alpha").is_dir()

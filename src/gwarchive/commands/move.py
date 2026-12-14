@@ -102,8 +102,8 @@ def _relocate(
     # shortcut: keyed on the source as typed; a path typed in another case on
     # APFS misses the record (prefixes resolve to the on-disk spelling).
     # Canonicalise before the move if that is ever reported.
-    relocate_approval(source, target)
     ok(transfer_message(done, source, target, base_path))
+    run_fs("carry its agent approval", relocate_approval, source, target)
 
 
 @app.command()

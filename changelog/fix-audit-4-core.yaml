@@ -21,3 +21,26 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a failed approval relocation no longer leaves a traceback after a move"
+    description: |
+      When a folder moved, carrying its agent approval to the new path ran
+      unguarded. If the approval store could not be written, the raw OS error
+      escaped as a traceback after the folder had already moved, and the
+      command never printed its completion line.
+
+      The move now reports success first, then wraps the approval relocation
+      in the same error handling as the filesystem move: a clean message and
+      exit 1 when the store is unwritable.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/move.py
+        - tests/test_move.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
