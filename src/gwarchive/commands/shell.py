@@ -104,8 +104,9 @@ def cd(
 
     Then:  gcd P1
 
-    This command prints nothing to STDOUT and exits 1 on failure, so a failed
-    lookup can never be substituted into a 'cd' argument. The miss itself goes
+    This command prints nothing to STDOUT and exits non-zero on failure (2 for
+    a malformed prefix, 1 for a miss), so a failed lookup can never be
+    substituted into a 'cd' argument. The miss itself goes
     to stderr, which `$(...)` does not capture: silence there bought nothing
     and cost the only report of the failure. Every wrapper reads the exit
     status and has no message of its own to print, so a mistyped prefix landed
