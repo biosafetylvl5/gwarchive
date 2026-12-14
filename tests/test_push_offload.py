@@ -2408,6 +2408,37 @@ def test_offload_refuses_a_destination_that_resolves_to_the_source(
     assert lsf == [["lsf", "--max-depth", "1", "--files-only", "myarc:Project/P0001 Alpha"]]
 
 
+def test_a_compressed_offload_into_itself_names_the_stray_object(
+    archive: Path, rclone: Callable[..., list[list[str]]], gzip_codec: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The object was copied beside the folder before the destination was
+    found to be the folder itself; the hint has to say how to remove it."""
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+    monkeypatch.setenv("RCLONE_CONFIG_MYARC_TYPE", "alias")
+    monkeypatch.setenv("RCLONE_CONFIG_MYARC_REMOTE", str(archive))
+    rclone()
+    real = external.run_rclone
+
+    def _lists_the_folder(
+        args: Sequence[str], *, capture_output: bool = False
+    ) -> subprocess.CompletedProcess[str]:
+        if args[0] == "lsf":
+            return subprocess.CompletedProcess(
+                ["rclone", *args], 0, f"{naming.TOMBSTONE_NAME}\ndoc.txt\n", ""
+            )
+        return real(args, capture_output=capture_output)
+
+    monkeypatch.setattr(external, "run_rclone", _lists_the_folder)
+
+    res = run("offload", "P1", "--remote", "myarc:", "--yes", "--path", archive)
+
+    assert res.exit_code != 0
+    assert "rclone deletefile 'myarc:Project/P0001 Alpha." in res.stderr
+    assert (folder / "doc.txt").read_text() == "body\n"
+
+
 @pytest.mark.skipif(shutil.which("rclone") is None, reason="no rclone on PATH; CI has none")
 def test_offload_refuses_a_real_alias_remote_pointing_at_the_archive(
     archive: Path, monkeypatch: pytest.MonkeyPatch

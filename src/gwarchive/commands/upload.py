@@ -722,10 +722,15 @@ def offload(
                             fix=f"rclone lsd {rem}",
                         )
                     if proc.returncode == 0 and TOMBSTONE_NAME in proc.stdout.splitlines():
+                        retry = f"{program()} offload P1 --remote nas:archive"
+                        if staged is not None:
+                            # The object already landed beside the folder itself.
+                            stray = shlex.quote(remote_archive_object(dest, staged.name))
+                            retry = f"rclone deletefile {stray} && {retry}"
                         raise die(
                             f"{dest} is the folder being offloaded, not a separate destination; "
                             "no local files were deleted.",
-                            fix=f"{program()} offload P1 --remote nas:archive",
+                            fix=retry,
                         )
 
             raced = not dry_run and is_offloaded(folder)
