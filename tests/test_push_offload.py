@@ -2315,6 +2315,62 @@ def test_a_dotdot_remote_through_a_missing_directory_is_still_the_archive(
     assert (folder / "doc.txt").read_text() == "body\n"
 
 
+def test_compressed_offload_to_a_fresh_local_remote_succeeds(
+    archive: Path,
+    tmp_path: Path,
+    rclone_local: list[list[str]],
+    gzip_codec: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Compressed objects land beside `dest`, so a fresh remote has no dir there.
+
+    rclone lsf on that missing directory exits 3; that is not the source
+    folder listing its tombstone, and must not fail the offload after upload.
+    """
+    calls = rclone_local
+    fake = external.run_rclone
+
+    def _fake(args: Sequence[str], *, capture_output: bool = False) -> subprocess.CompletedProcess[str]:
+        if args[0] == "lsf":
+            calls.append(list(args))
+            dest = Path(args[-1])
+            if not dest.is_dir():
+                return subprocess.CompletedProcess(
+                    ["rclone", *args], 3, "", "2026/12/14 ERROR : error listing: directory not found"
+                )
+        return fake(args, capture_output=capture_output)
+
+    monkeypatch.setattr(external, "run_rclone", _fake)
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+
+    res = run("offload", "P1", "--remote", tmp_path / "fresh", "--yes", "--path", archive)
+
+    assert res.exit_code == 0, res.stderr
+    assert not (folder / "doc.txt").exists()
+    assert tombstone.is_offloaded(folder)
+    assert any(call[0] == "lsf" for call in calls)
+
+
+@pytest.mark.skipif(shutil.which("rclone") is None, reason="no rclone on PATH; CI has none")
+def test_a_real_compressed_offload_to_a_fresh_local_remote_succeeds(
+    archive: Path, tmp_path: Path, gzip_codec: None
+) -> None:
+    """The same fresh-remote lsf exit 3 through the real binary."""
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+    remote = tmp_path / "fresh"
+
+    res = run("offload", "P1", "--remote", remote, "--yes", "--path", archive)
+
+    assert res.exit_code == 0, res.stderr
+    assert not (folder / "doc.txt").exists()
+    assert tombstone.is_offloaded(folder)
+    assert list(remote.glob("Project/P0001 Alpha.*.tar.gz"))
+
+
 def test_offload_refuses_a_destination_that_resolves_to_the_source(
     archive: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

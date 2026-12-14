@@ -713,12 +713,15 @@ def offload(
                     proc = external.run_rclone(
                         ["lsf", "--max-depth", "1", "--files-only", dest], capture_output=True
                     )
-                    if proc.returncode != 0:
+                    # Compressed objects land beside `dest`, so a fresh remote
+                    # has no directory there and rclone lsf exits 3: a missing
+                    # destination cannot be the source folder, which exists.
+                    if proc.returncode not in (0, 3):
                         raise die(
                             f"Could not check offload destination {dest}:\n{tail(proc, 'rclone')}",
                             fix=f"rclone lsd {rem}",
                         )
-                    if TOMBSTONE_NAME in proc.stdout.splitlines():
+                    if proc.returncode == 0 and TOMBSTONE_NAME in proc.stdout.splitlines():
                         raise die(
                             f"{dest} is the folder being offloaded, not a separate destination; "
                             "no local files were deleted.",

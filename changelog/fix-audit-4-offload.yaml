@@ -58,7 +58,10 @@ bug fix:
       before any local delete when the listing contains the tombstone file
       name, which the mirror copy always excludes. The check runs for the
       compressed path too: one extra listing per remote is cheap compared
-      with deleting files that never left the folder.
+      with deleting files that never left the folder. A missing destination
+      directory -- where a compressed object lands beside it on a fresh
+      remote -- makes `lsf` exit 3, which is treated as an empty listing
+      because the source folder exists.
     files:
       added: []
       deleted: []
