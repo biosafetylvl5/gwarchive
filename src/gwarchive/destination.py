@@ -141,11 +141,15 @@ def resolve_destination(
     if letter is not None:
         dest_dir = base_path / CATEGORIES[letter]
         target = dest_dir / name_in_category(source_path.name, letter, base_path, date_override, fresh_number)
-    elif normalize_prefix(destination):
+    elif dest_prefix := normalize_prefix(destination):
         dest_folder = resolve_prefix(destination, base_path)
         if dest_folder is None:
             raise typer.Exit(1)
-        target = dest_folder / source_path.name
+        if sub := SUBFOLDER_RE.match(source_path.name):
+            number = allocate_subnumber(dest_folder, dest_prefix)
+            target = dest_folder / f"{dest_prefix}.{number:02d} {sub.group(3) or ''}"
+        else:
+            target = dest_folder / source_path.name
     elif os.sep in destination or destination.startswith("~"):
         check_name(destination, path=True)
         literal = _literal_destination(destination, base_path)

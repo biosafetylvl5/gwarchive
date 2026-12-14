@@ -70,3 +70,24 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a subfolder filed into another folder takes that folder's prefix"
+    description: |
+      Copying or moving a subfolder into another folder by prefix kept the old
+      parent's prefix, producing `P0002 Beta/P0001.01 Notes`, which `verify`
+      then flagged as carrying another folder's prefix.
+
+      A subfolder filed into another folder now gets the next free sub-number
+      under the destination folder's prefix, with `--rename` applied on top.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/destination.py
+        - tests/test_move.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

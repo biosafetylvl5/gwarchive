@@ -772,3 +772,28 @@ def test_a_case_variant_source_does_not_block_its_own_move(
     assert result.exit_code == 0, result.stderr
     assert (archive / "Archive" / "P0001 Alpha").is_dir()
     assert not (archive / "Project" / "P0001 Alpha").exists()
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (("cp", "Notes", "P2"), "P0002.01 Notes"),
+        (("mv", "Notes", "P2"), "P0002.01 Notes"),
+        (("cp", "Notes", "P2", "--rename", "Renamed"), "P0002.01 Renamed"),
+    ],
+)
+def test_a_subfolder_filed_into_another_folder_gets_its_prefix(
+    archive: Path, args: tuple[str, ...], expected: str
+) -> None:
+    """A subfolder copied or moved into another folder kept the old parent's
+    prefix, so verify flagged it as carrying another folder's prefix.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    run("create", "P", "Beta", "--path", archive)
+    run("mksub", "P1", "Notes", "--path", archive)
+    sub = archive / "Project" / "P0001 Alpha" / "P0001.01 Notes"
+    verb, _, destination, *rest = args
+    result = run(verb, str(sub), destination, *rest, "--path", archive)
+    assert result.exit_code == 0, result.stderr
+    assert (archive / "Project" / "P0002 Beta" / expected).is_dir()
+    assert run("verify", "--path", archive).exit_code == 0
