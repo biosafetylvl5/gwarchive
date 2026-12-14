@@ -45,3 +45,30 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "an alias or symlinked remote could still resolve to the folder being offloaded"
+    description: |
+      The archive-as-remote guard compared on-disk paths, so an rclone alias
+      remote, a configured local remote, an `:alias,remote=...:` connection
+      string or a symlinked category path all got past it. The destination was
+      then the source folder itself: rclone exited 0 and offload deleted every
+      local file.
+
+      After the copy and tombstone write, offload now lists the destination
+      folder itself with `rclone lsf --max-depth 1 --files-only` and refuses
+      before any local delete when the listing contains the tombstone file
+      name, which the mirror copy always excludes. The check runs for the
+      compressed path too: one extra listing per remote is cheap compared
+      with deleting files that never left the folder.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

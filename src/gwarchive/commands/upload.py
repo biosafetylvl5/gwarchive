@@ -18,15 +18,17 @@ from pathlib import Path
 
 import typer
 
-from gwarchive import __version__, clock, tarball
+from gwarchive import __version__, clock, external, tarball
 from gwarchive.external import (
     RCLONE_EXCLUDES,
     get_remotes,
     rclone_or_die,
     refuse_archive_remote,
     remote_folder_target,
+    tail,
 )
 from gwarchive.naming import (
+    TOMBSTONE_NAME,
     folder_descriptor,
     folder_prefix,
 )
@@ -686,6 +688,23 @@ def offload(
                     if is_offloaded(folder):
                         break
                     write_tombstone(folder, meta)
+                    # The mirror excludes the tombstone, so a destination that
+                    # lists it is the source folder itself -- an alias or
+                    # type=local remote the up-front guard cannot resolve.
+                    proc = external.run_rclone(
+                        ["lsf", "--max-depth", "1", "--files-only", dest], capture_output=True
+                    )
+                    if proc.returncode != 0:
+                        raise die(
+                            f"Could not check offload destination {dest}:\n{tail(proc, 'rclone')}",
+                            fix=f"rclone lsd {rem}",
+                        )
+                    if TOMBSTONE_NAME in proc.stdout.splitlines():
+                        raise die(
+                            f"{dest} is the folder being offloaded, not a separate destination; "
+                            "no local files were deleted.",
+                            fix=f"{program()} offload P1 --remote nas:archive",
+                        )
 
             raced = not dry_run and is_offloaded(folder)
 

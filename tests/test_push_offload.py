@@ -320,7 +320,7 @@ def test_offload_category_skips_already_offloaded_folders(
     res = run("offload", "P", "--remote", "nas:archive", "--yes", "--path", archive)
     assert res.exit_code == 0
     assert "Skipped" in res.stdout
-    assert len(calls) == 1  # only Beta transferred
+    assert sum(call[0] == "copyto" for call in calls) == 1  # only Beta transferred
     assert tombstone.is_offloaded(archive / "Project" / "P0002 Beta")
 
     # And when everything is already parked, it succeeds with a clear message.
@@ -364,7 +364,7 @@ def test_offload_deletes_local_contents_and_leaves_tombstone(
     res = run("offload", "P1", "--remote", "nas:archive", "--yes", "--path", archive)
     assert res.exit_code == 0
     assert "Offloaded" in res.stdout
-    assert len(calls) == 1
+    assert sum(call[0] == "copyto" for call in calls) == 1
 
     # Local contents deleted
     assert not doc.exists()
@@ -1356,7 +1356,7 @@ def test_offload_skips_an_empty_folder_in_a_category_sweep(
     assert "Skipped" in res.stdout and "Beta" in res.stdout
     assert tombstone.is_offloaded(archive / "Project" / "P0001 Alpha")
     assert not tombstone.is_offloaded(archive / "Project" / "P0002 Beta")
-    assert len(calls) == 1
+    assert sum(call[0] == "copyto" for call in calls) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -2309,6 +2309,62 @@ def test_a_dotdot_remote_through_a_missing_directory_is_still_the_archive(
     assert "archive itself" in res.stderr
     assert calls == []
     assert (folder / "doc.txt").read_text() == "body\n"
+
+
+def test_offload_refuses_a_destination_that_resolves_to_the_source(
+    archive: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An alias or type=local remote gets past the path guard up front.
+
+    After the copy, the destination itself is asked for its top-level files.
+    The mirror excludes the tombstone, so a destination listing it is the
+    source folder itself, and no local file may be deleted.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+    monkeypatch.setenv("RCLONE_CONFIG_MYARC_TYPE", "alias")
+    monkeypatch.setenv("RCLONE_CONFIG_MYARC_REMOTE", str(archive))
+    calls: list[list[str]] = []
+
+    def _fake(args: Sequence[str], *, capture_output: bool = False) -> subprocess.CompletedProcess[str]:
+        calls.append(list(args))
+        stdout = ""
+        if args[0] == "lsf":
+            root = Path(os.environ["RCLONE_CONFIG_MYARC_REMOTE"])
+            dest = root / args[-1].split(":", 1)[1]
+            stdout = "".join(f"{path.name}\n" for path in sorted(dest.iterdir()) if path.is_file())
+        return subprocess.CompletedProcess(["rclone", *args], 0, stdout, "")
+
+    monkeypatch.setattr(external, "run_rclone", _fake)
+
+    res = run("offload", "P1", "--no-compress", "--remote", "myarc:", "--yes", "--path", archive)
+
+    assert res.exit_code != 0
+    assert "not a separate destination" in res.stderr
+    assert (folder / "doc.txt").read_text() == "body\n"
+    assert not tombstone.is_offloaded(folder)
+    lsf = [call for call in calls if call[0] == "lsf"]
+    assert lsf == [["lsf", "--max-depth", "1", "--files-only", "myarc:Project/P0001 Alpha"]]
+
+
+@pytest.mark.skipif(shutil.which("rclone") is None, reason="no rclone on PATH; CI has none")
+def test_offload_refuses_a_real_alias_remote_pointing_at_the_archive(
+    archive: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same alias spelling through the real binary's path resolution."""
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+    monkeypatch.setenv("RCLONE_CONFIG_MYARC_TYPE", "alias")
+    monkeypatch.setenv("RCLONE_CONFIG_MYARC_REMOTE", str(archive))
+
+    res = run("offload", "P1", "--no-compress", "--remote", "myarc:", "--yes", "--path", archive)
+
+    assert res.exit_code != 0
+    assert "not a separate destination" in res.stderr
+    assert (folder / "doc.txt").read_text() == "body\n"
+    assert not tombstone.is_offloaded(folder)
 
 
 def test_a_symlink_made_during_the_git_step_is_not_deleted(
