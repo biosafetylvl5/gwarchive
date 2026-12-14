@@ -1,0 +1,25 @@
+bug fix:
+  - title: "rclone settings in the environment let offload delete files that were never uploaded"
+    description: |
+      rclone takes defaults for its flags from `RCLONE_*` environment
+      variables. `RCLONE_DRY_RUN=true` turned every copy into a no-op that
+      still exited 0, and filter or skip settings such as `RCLONE_MAX_AGE`
+      or `RCLONE_INCLUDE` silently omitted files; offload then deleted the
+      local originals believing they had been copied.
+
+      Every rclone invocation now passes `--dry-run=false` and removes the
+      dry-run, filter, files-from and age/size/depth skip variables from the
+      child environment before starting it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/external.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

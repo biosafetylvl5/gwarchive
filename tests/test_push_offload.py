@@ -2380,7 +2380,58 @@ def test_rclone_is_told_not_to_print_progress(monkeypatch: pytest.MonkeyPatch) -
 
     external.run_rclone(["lsd", "nas:"])
 
-    assert seen == [["rclone", "--progress=false", "lsd", "nas:"]]
+    assert seen == [["rclone", "--progress=false", "--dry-run=false", "lsd", "nas:"]]
+
+
+def test_rclone_inherits_no_environment_that_can_skip_or_dry_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """$RCLONE_DRY_RUN=true or a filter/skip variable turns copy into a no-op.
+
+    rclone exits 0 either way, so offload deletes files that never uploaded.
+    The fixed argv disables dry-run and drops the settings that can omit files.
+    """
+    seen: list[tuple[list[str], dict[str, object]]] = []
+
+    def _fake_subprocess_run(cmd: Sequence[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen.append((list(cmd), kwargs))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    dangerous = {
+        "RCLONE_DRY_RUN": "true",
+        "RCLONE_INCLUDE": "*.txt",
+        "RCLONE_INCLUDE_FROM": "/tmp/inc",
+        "RCLONE_EXCLUDE": "*.txt",
+        "RCLONE_EXCLUDE_FROM": "/tmp/exc",
+        "RCLONE_EXCLUDE_IF_PRESENT": ".ignore",
+        "RCLONE_FILTER": "- *.txt",
+        "RCLONE_FILTER_FROM": "/tmp/filt",
+        "RCLONE_FILES_FROM": "/tmp/files",
+        "RCLONE_FILES_FROM_RAW": "/tmp/files-raw",
+        "RCLONE_FILES_FROM0": "/tmp/files0",
+        "RCLONE_MIN_AGE": "1y",
+        "RCLONE_MIN_SIZE": "1G",
+        "RCLONE_MAX_AGE": "1y",
+        "RCLONE_MAX_SIZE": "1K",
+        "RCLONE_MAX_DEPTH": "1",
+        "RCLONE_IGNORE_EXISTING": "true",
+        "RCLONE_UPDATE": "true",
+        "RCLONE_SIZE_ONLY": "true",
+    }
+    for name, value in dangerous.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("RCLONE_CONFIG_NAS_TYPE", "local")
+
+    monkeypatch.setattr(subprocess, "run", _fake_subprocess_run)
+
+    external.run_rclone(["copy", "/src", "nas:dst"])
+
+    ((cmd, kwargs),) = seen
+    assert cmd == ["rclone", "--progress=false", "--dry-run=false", "copy", "/src", "nas:dst"]
+    env = kwargs["env"]
+    assert isinstance(env, dict)
+    assert not dangerous.keys() & env.keys()
+    assert env["RCLONE_CONFIG_NAS_TYPE"] == "local"
 
 
 def test_git_output_that_is_not_utf8_does_not_crash_discovery(

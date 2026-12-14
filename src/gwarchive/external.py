@@ -50,6 +50,34 @@ RCLONE_EXCLUDES = [
     f"{RESERVED_PREFIX}*/**",
 ]
 
+# rclone reads these RCLONE_* environment variables as defaults for flags.
+# Filter and skip settings make a copy upload nothing while still exiting 0,
+# and offload then deletes the originals; DRY_RUN makes every upload a no-op
+# the same way. Credentials and unrelated settings pass through untouched.
+RCLONE_ENV_STRIP = frozenset(
+    {
+        "RCLONE_DRY_RUN",
+        "RCLONE_INCLUDE",
+        "RCLONE_INCLUDE_FROM",
+        "RCLONE_EXCLUDE",
+        "RCLONE_EXCLUDE_FROM",
+        "RCLONE_EXCLUDE_IF_PRESENT",
+        "RCLONE_FILTER",
+        "RCLONE_FILTER_FROM",
+        "RCLONE_FILES_FROM",
+        "RCLONE_FILES_FROM_RAW",
+        "RCLONE_FILES_FROM0",
+        "RCLONE_MIN_AGE",
+        "RCLONE_MIN_SIZE",
+        "RCLONE_MAX_AGE",
+        "RCLONE_MAX_SIZE",
+        "RCLONE_MAX_DEPTH",
+        "RCLONE_IGNORE_EXISTING",
+        "RCLONE_UPDATE",
+        "RCLONE_SIZE_ONLY",
+    }
+)
+
 
 def is_remote_target(value: str) -> bool:
     """True when rclone reads this as remote storage rather than as a directory.
@@ -172,14 +200,17 @@ def run_rclone(
     without the binary; ``run_zstd``, ``run_pokeget``, ``run_git`` and
     ``run_agent`` are the others.
     """
-    # A flag, so it beats $RCLONE_PROGRESS: `--json` and --dry-run output must
-    # stay parseable when the environment asks rclone for its progress block.
-    cmd = ["rclone", "--progress=false", *args]
+    # Flags, so they beat $RCLONE_PROGRESS and $RCLONE_DRY_RUN: --json and
+    # --dry-run output must stay parseable, and offload must never delete
+    # local files after an upload the environment turned into a no-op.
+    cmd = ["rclone", "--progress=false", "--dry-run=false", *args]
+    env = {name: value for name, value in os.environ.items() if name not in RCLONE_ENV_STRIP}
     try:
         return subprocess.run(
             cmd,
             text=True,
             capture_output=capture_output,
+            env=env,
             check=False,
         )
     except FileNotFoundError as exc:
