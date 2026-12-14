@@ -2560,6 +2560,8 @@ def test_rclone_inherits_no_environment_that_can_skip_or_dry_run(
         "RCLONE_IGNORE_EXISTING": "true",
         "RCLONE_UPDATE": "true",
         "RCLONE_SIZE_ONLY": "true",
+        "RCLONE_COMPARE_DEST": "/tmp/already",
+        "RCLONE_LOCAL_ONE_FILE_SYSTEM": "true",
     }
     for name, value in dangerous.items():
         monkeypatch.setenv(name, value)

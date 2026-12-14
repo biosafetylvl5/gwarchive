@@ -75,6 +75,9 @@ RCLONE_ENV_STRIP = frozenset(
         "RCLONE_IGNORE_EXISTING",
         "RCLONE_UPDATE",
         "RCLONE_SIZE_ONLY",
+        # A file already in the compare dir, or under a mount, is skipped too.
+        "RCLONE_COMPARE_DEST",
+        "RCLONE_LOCAL_ONE_FILE_SYSTEM",
     }
 )
 

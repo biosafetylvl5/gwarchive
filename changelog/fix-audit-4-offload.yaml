@@ -8,8 +8,9 @@ bug fix:
       local originals believing they had been copied.
 
       Every rclone invocation now passes `--dry-run=false` and removes the
-      dry-run, filter, files-from and age/size/depth skip variables from the
-      child environment before starting it.
+      dry-run, filter, files-from, compare-dest, one-file-system and
+      age/size/depth skip variables from the child environment before
+      starting it.
     files:
       added: []
       deleted: []
