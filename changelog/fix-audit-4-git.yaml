@@ -20,3 +20,25 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "an equals sign in an ordinary branch name no longer refuses the push"
+    description: |
+      The refusal for config subsections containing `=` covered every section,
+      so `git branch fix=1` -- whose tracking config git stores as
+      `branch.fix=1.remote` -- refused push and the whole offload batch, even
+      though no `-c` option ever needs to address that key.
+
+      The check now covers only the sections `untrusted_overrides` blanks:
+      `filter.`, `hook.`, `lfs.customtransfer.` and `lfs.extension.`.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

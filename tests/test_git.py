@@ -2588,6 +2588,24 @@ def test_an_unset_hint_quotes_a_hostile_config_key(
     assert f"config --unset {shlex.quote(key)}" in err
 
 
+def test_an_equals_sign_in_a_section_that_is_not_blanked_is_allowed(
+    archive: Path, alpha: Path, remote: Path, server: Server
+) -> None:
+    """`git branch fix=1` stores `branch.fix=1.*`; only blanked sections need refusal."""
+    tool = alpha / "src" / "tool"
+    git(tool, "branch", "fix=1")
+    git(tool, "config", "branch.fix=1.remote", "origin")
+    bad = make_repo(alpha / "src" / "bad")
+    git(bad, "config", "filter.x=y.clean", "cat")
+
+    code, (entry,), err = push_json(archive, remote, "--dry-run")
+
+    assert code == 1, err
+    repos = by_path(entry)
+    assert repos["src/tool"]["error"] is None
+    assert "filter.x=y.clean" in str(repos["src/bad"]["error"])
+
+
 def test_a_driver_named_with_an_equals_sign_is_refused(
     archive: Path, alpha: Path, remote: Path, server: Server, tmp_path: Path
 ) -> None:

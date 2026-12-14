@@ -267,6 +267,11 @@ def _filter_drivers(repo: Repo) -> list[str]:
     )
 
 
+# Sections whose command-valued keys `untrusted_overrides` blanks with
+# `-c key=`: a subsection holding `=` cannot be addressed by such a pair.
+_BLANKED_SECTIONS = ("filter.", "hook.", "lfs.customtransfer.", "lfs.extension.")
+
+
 def untrusted_overrides(repo: Repo) -> list[str]:
     """`-c` options that disarm command-valued config the REPOSITORY set.
 
@@ -854,7 +859,9 @@ def preflight(
             ambiguous = sorted(
                 key
                 for key in repo.local_keys
-                if key.rindex(".") > key.index(".") and "=" in key[key.index(".") + 1 : key.rindex(".")]
+                if key.startswith(_BLANKED_SECTIONS)
+                and key.rindex(".") > key.index(".")
+                and "=" in key[key.index(".") + 1 : key.rindex(".")]
             )
             if ambiguous:
                 repo.error = (
