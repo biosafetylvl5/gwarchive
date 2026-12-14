@@ -505,7 +505,12 @@ def archive_versions(arch: dict[str, object] | None) -> list[dict[str, object]]:
     return [entry for entry in raw if isinstance(entry, dict)]
 
 
-def select_version(arch: dict[str, object], spec: str | None) -> dict[str, object]:
+def _belongs_to_folder(name: str, prefix: str) -> bool:
+    """True when a recorded object name starts this folder's permanent prefix."""
+    return name.startswith((f"{prefix} ", f"{prefix}."))
+
+
+def select_version(arch: dict[str, object], spec: str | None, prefix: str) -> dict[str, object]:
     """Pick a recorded version: the newest by default, else an index or a name.
 
     Without this, --keep would be storage with no way to read it back.
@@ -516,16 +521,27 @@ def select_version(arch: dict[str, object], spec: str | None) -> dict[str, objec
             f"{TOMBSTONE_NAME} records an archive but no versions of it.",
             fix=f"{program()} push P1",
         )
+
+    def owned(entry: dict[str, object]) -> dict[str, object]:
+        name = _mstr(entry, "name")
+        if not _belongs_to_folder(name, prefix):
+            raise die(
+                f"{TOMBSTONE_NAME} records {name!r}, which does not belong to {prefix}.",
+                code=2,
+                fix=f"check {TOMBSTONE_NAME} before retrying",
+            )
+        return entry
+
     if spec is None:
-        return versions[0]
+        return owned(versions[0])
     wanted = spec.strip()
     if wanted.isdecimal():
         index = int(wanted)
         if 1 <= index <= len(versions):
-            return versions[index - 1]
+            return owned(versions[index - 1])
     for entry in versions:
         if _mstr(entry, "name") == wanted:
-            return entry
+            return owned(entry)
     listing = "\n".join(f"  {i}  {entry.get('name')}" for i, entry in enumerate(versions, 1))
     raise die(
         f"No such version: {wanted}\nRecorded versions, newest first:\n{listing}",
@@ -575,7 +591,7 @@ def _remote_parent(recorded_dir: str) -> str:
     return head if sep else base
 
 
-def prune_versions(arch: dict[str, object], recorded_dirs: Sequence[str], keep: int) -> int:
+def prune_versions(arch: dict[str, object], recorded_dirs: Sequence[str], keep: int, prefix: str) -> int:
     """Drop all but the newest ``keep`` objects. Returns how many went.
 
     Only names already recorded in ``versions`` are ever deleted, and a failed
@@ -609,6 +625,9 @@ def prune_versions(arch: dict[str, object], recorded_dirs: Sequence[str], keep: 
         name = _mstr(entry, "name")
         if not name:
             continue
+        if not _belongs_to_folder(name, prefix):
+            held_back.append(entry)
+            continue
         entry_remotes = _version_remotes(entry, recorded_dirs)
         newest_parents = {_remote_parent(d) for d in newest_remotes}
         # Deduplicated: several recorded dirs can resolve to the same sibling
@@ -637,7 +656,7 @@ def prune_versions(arch: dict[str, object], recorded_dirs: Sequence[str], keep: 
 
 
 def would_prune(
-    existing: dict[str, object], dests: Sequence[str], recorded_dirs: Sequence[str], keep: int
+    existing: dict[str, object], dests: Sequence[str], recorded_dirs: Sequence[str], keep: int, prefix: str
 ) -> int:
     """How many copies a real push would remove, counted from the dry-run side.
 
@@ -657,6 +676,9 @@ def would_prune(
     newest_remotes = _version_remotes(incoming, recorded_dirs)
     removed = 0
     for entry in surplus:
+        name = _mstr(entry, "name")
+        if not name or not _belongs_to_folder(name, prefix):
+            continue
         entry_remotes = _version_remotes(entry, recorded_dirs)
         newest_parents = {_remote_parent(d) for d in newest_remotes}
         if entry_remotes and all(_remote_parent(d) in newest_parents for d in entry_remotes):

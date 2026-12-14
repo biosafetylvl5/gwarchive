@@ -216,7 +216,11 @@ def fetch_folders(
         # Chosen here, not in the fetch loop below: selecting it there meant
         # `restore P --version 3` restored every folder that had a v3 and only
         # then died on the first that did not.
-        version_entry = select_version(arch, version) if arch and not will_skip else None
+        version_entry = (
+            select_version(arch, version, folder_prefix(folder.name) or folder.name)
+            if arch and not will_skip
+            else None
+        )
         prepared.append(
             (
                 cat_name,

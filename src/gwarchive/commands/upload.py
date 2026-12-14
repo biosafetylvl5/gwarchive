@@ -351,14 +351,16 @@ def push(
         raced = not dry_run and is_offloaded(folder)
 
         if dry_run:
-            pruned = would_prune(existing_meta, dests, all_remotes, retain) if codec else 0
+            pruned = (
+                would_prune(existing_meta, dests, all_remotes, retain, pfx or folder.name) if codec else 0
+            )
         elif not raced:
             # Pruned once every remote holds the new object: a failure above
             # raises before this line, so nothing old is removed until the new
             # copy exists everywhere it was asked to go.
             arch = meta.get("archive")
             if codec and isinstance(arch, dict):
-                pruned = prune_versions(arch, all_remotes, retain)
+                pruned = prune_versions(arch, all_remotes, retain, pfx or folder.name)
 
         # The copy and the prune above both take time; this is the last chance
         # to notice a second offload took the folder before our meta is written.
@@ -688,14 +690,16 @@ def offload(
             raced = not dry_run and is_offloaded(folder)
 
             if dry_run:
-                pruned = would_prune(existing_meta, dests, all_remotes, retain) if codec else 0
+                pruned = (
+                    would_prune(existing_meta, dests, all_remotes, retain, pfx or folder.name) if codec else 0
+                )
             elif not raced:
                 # Pruned once every remote holds the new object, and before the
                 # local files go: a failure above raises first, so nothing old
                 # is removed until the new copy exists everywhere.
                 arch = meta.get("archive")
                 if codec and isinstance(arch, dict):
-                    pruned = prune_versions(arch, all_remotes, retain)
+                    pruned = prune_versions(arch, all_remotes, retain, pfx or folder.name)
 
             git = git_row(run, folder, dry_run=dry_run)
             if raced:

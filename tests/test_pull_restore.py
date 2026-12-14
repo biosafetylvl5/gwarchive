@@ -383,3 +383,47 @@ def test_delete_keeps_a_directory_created_after_the_snapshot(tmp_path: Path) -> 
     assert (changed, undeleted) == ([], [])
     assert (folder / "late").is_dir()
     assert not (folder / "old").exists()
+
+
+def test_a_planted_version_name_cannot_prune_or_restore_another_folders_object(
+    archive: Path,
+    tmp_path: Path,
+    rclone_local: list[list[str]],
+    stamps: Callable[[Sequence[str]], None],
+    gzip_codec: None,
+) -> None:
+    """A tombstone is agent-writable, and a recorded object name is only a
+    filename to the old checks: P1's tombstone could name P2's only archive,
+    making `push P1` delete it and `restore P1` unpack P2's data into P1.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    run("create", "P", "Beta", "--path", archive)
+    alpha = archive / "Project" / "P0001 Alpha"
+    beta = archive / "Project" / "P0002 Beta"
+    (alpha / "a.txt").write_text("alpha\n")
+    (beta / "b.txt").write_text("beta\n")
+    stamps(["20260101-000001", "20260101-000002"])
+    remote = tmp_path / "remote"
+    assert run("offload", "P2", "--remote", remote, "--yes", "--path", archive).exit_code == 0
+    beta_meta = tombstone.read_tombstone(beta) or {}
+    beta_entry = beta_meta["archive"]["versions"][0]  # type: ignore[index]
+    tombstone.write_tombstone(
+        alpha,
+        {
+            "prefix": "P0001",
+            "archive": {"format": "tar.gz", "keep": 1, "versions": [beta_entry]},
+        },
+    )
+
+    assert run("push", "P1", "--remote", remote, "--keep", 1, "--path", archive).exit_code == 0
+
+    p2_object = remote / "Project" / "P0002 Beta.20260101-000001.tar.gz"
+    assert p2_object.exists()
+    assert [call for call in rclone_local if call[0] == "deletefile"] == []
+    alpha_meta = tombstone.read_tombstone(alpha) or {}
+    names = [entry.get("name") for entry in alpha_meta["archive"]["versions"]]  # type: ignore[index]
+    assert "P0002 Beta.20260101-000001.tar.gz" in names
+
+    result = run("restore", "P1", "--version", 2, "--dry-run", "--path", archive)
+    assert result.exit_code == 2
+    assert "P0002 Beta.20260101-000001.tar.gz" in result.stderr
