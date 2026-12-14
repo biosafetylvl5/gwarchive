@@ -785,6 +785,35 @@ def _lfs_used(repo: Repo) -> bool:
     return False
 
 
+def _lfs_redirect_key(key: str) -> bool:
+    """Whether a config key sends git-lfs to an address other than the push URL."""
+    return (
+        key in ("lfs.url", "lfs.pushurl")
+        or (key.startswith("lfs.") and key.endswith(".access"))
+        or (key.startswith("remote.") and key.endswith((".lfsurl", ".lfspushurl")))
+    )
+
+
+def _lfsconfig_redirects(repo: Repo, timeout: float) -> list[str]:
+    """Redirect keys from the `.lfsconfig` git-lfs would read: worktree, else index, else HEAD."""
+    path = repo.path / ".lfsconfig"
+    if repo.bare:
+        sources = [["--blob", "HEAD:.lfsconfig"]]
+    elif path.is_file():
+        sources = [["--file", str(path)]]
+    else:
+        sources = [["--blob", ":.lfsconfig"], ["--blob", "HEAD:.lfsconfig"]]
+    for source in sources:
+        proc = external.run_git(["config", *source, "--list", "-z"], cwd=repo.path, timeout=timeout)
+        if proc.returncode == -9:
+            raise TimeoutError
+        if proc.returncode != 0:
+            continue
+        keys = {entry.partition("\n")[0] for entry in proc.stdout.split("\0") if entry}
+        return sorted(key for key in keys if _lfs_redirect_key(key))
+    return []
+
+
 # --- pre-flight --------------------------------------------------------------------
 
 
@@ -839,6 +868,7 @@ def preflight(
                 key
                 for key in repo.local_keys
                 if key.startswith("url.")
+                or _lfs_redirect_key(key)
                 or (
                     key.startswith("remote.")
                     and key.rindex(".") > len("remote.")
@@ -851,6 +881,25 @@ def preflight(
                     "talks to, so the server copy cannot be trusted"
                 )
                 repo.fixes += [_unset_fix(repo, key) for key in redirects]
+                continue
+            lfsconfig_path = repo.path / ".lfsconfig"
+            if (
+                not repo.bare
+                and (lfsconfig_path.exists() or lfsconfig_path.is_symlink())
+                and not lfsconfig_path.is_file()
+            ):
+                repo.error = "the repository's .lfsconfig is not a regular file"
+                continue
+            try:
+                redirects = _lfsconfig_redirects(repo, run.cfg.timeout)
+            except TimeoutError:
+                repo.error = "reading the repository's .lfsconfig timed out"
+                continue
+            if redirects:
+                repo.error = (
+                    f"the repository's .lfsconfig sets {', '.join(redirects)}, which decides "
+                    "the address git-lfs talks to, so the server copy cannot be trusted"
+                )
                 continue
             # `git -c key=value` splits the pair at the FIRST `=`, so a key
             # whose subsection holds one cannot be addressed: the blanking

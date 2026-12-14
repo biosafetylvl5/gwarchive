@@ -731,6 +731,26 @@ def test_lfs_push_with_nothing_to_send_makes_no_lfs_call(
     assert calls == []
 
 
+def test_lfs_url_redirects_are_refused(archive: Path, alpha: Path, remote: Path, server: Server) -> None:
+    """`lfs.url` and a committed `.lfsconfig` send LFS content away from the push URL."""
+    tool = alpha / "src" / "tool"
+    git(tool, "config", "lfs.url", "http://127.0.0.1:9/elsewhere/info/lfs")
+    code, (entry,), err = push_json(archive, remote, "--dry-run")
+    assert code == 1, err
+    assert "lfs.url" in str(repos_of(entry)[0]["error"])
+    assert server.repos == {}
+
+    git(tool, "config", "--unset", "lfs.url")
+    (tool / ".lfsconfig").write_text("[lfs]\n\turl = http://127.0.0.1:9/elsewhere/info/lfs\n")
+    git(tool, "add", ".lfsconfig")
+    git(tool, "commit", "-q", "-m", "lfsconfig")
+    code, (entry,), err = push_json(archive, remote, "--dry-run")
+    assert code == 1, err
+    (repo,) = repos_of(entry)
+    assert ".lfsconfig" in str(repo["error"]) and "lfs.url" in str(repo["error"])
+    assert server.repos == {}
+
+
 def test_the_pushes_disarm_the_repository_lfs_transfer_agent(
     archive: Path, alpha: Path, server: Server, remote: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -65,3 +65,26 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a local lfs url or committed lfsconfig can no longer redirect the lfs push"
+    description: |
+      git-lfs prefers `lfs.url` and `lfs.pushurl` from the repository's local
+      config or a committed `.lfsconfig` (worktree, index or HEAD) over the
+      push URL. The content went to whatever address those named, while the
+      run still reported `lfs: pushed` and Gitea kept only pointers.
+
+      Pre-flight now refuses local `lfs.url`, `lfs.pushurl`, `lfs.<url>.access`
+      and `remote.<name>.lfsurl`/`.lfspushurl`, and refuses a `.lfsconfig` that
+      sets them, before any transfer.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
