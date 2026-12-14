@@ -244,7 +244,7 @@ def _shared_paths(selectors: list[str] | None, base_path: Path) -> list[str]:
                     code=2,
                     fix="shares name one numbered folder, so the grant is something you can audit",
                 )
-            found: Path | None = base_path / parts[0] / parts[1]
+            found: Path | None = _folder_from_parts(parts, base_path)[0]
         else:
             # quiet: resolve_prefix prints its own miss, and a second message
             # made one typo report the same failure twice in different words

@@ -1247,6 +1247,19 @@ def test_a_real_folder_is_still_shareable_by_path(archive: Path, folder: Path, u
     assert payload["shares"] == [str(beta.resolve())]
 
 
+def test_a_share_path_typed_in_another_case_uses_the_on_disk_name(
+    archive: Path, folder: Path, user_config: Path
+) -> None:
+    """On APFS the typed spelling exists; the share must carry the real one."""
+    run("create", "P", "Beta", "--path", archive)
+    beta = archive / "Project" / "P0002 Beta"
+    typed = beta.with_name(beta.name.upper())
+    if not typed.exists():
+        pytest.skip("case-sensitive filesystem")
+    payload = plan("agent", "P0001", "--profile", "sharing", "--with", str(typed), "--path", archive)
+    assert payload["shares"] == [str(beta.absolute())]
+
+
 def test_a_share_inside_a_folder_is_refused(
     archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
 ) -> None:

@@ -64,3 +64,24 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "an absolute share typed in another case kept the typed spelling"
+    description: |
+      A folder selector is canonicalised to the on-disk spelling, but an
+      absolute share path was passed on as typed. On a case-insensitive
+      filesystem that handed the sandbox a path differing from the folder it
+      names, risking a silently narrower grant.
+
+      The share now takes the on-disk folder name too.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
