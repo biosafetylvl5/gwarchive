@@ -25,6 +25,16 @@ words:
   - CREAT
   - cwd
   - rcfile
+  - abspath
+  - dotdot
+  - filt
+  - gitdir
+  - gitfile
+  - lfsconfig
+  - lfspushurl
+  - lfsurl
+  - myarc
+  - pushurl
   - WRONLY
   - dateparser
   - direnv

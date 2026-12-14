@@ -362,6 +362,8 @@ ignore_names = [
 # the key prefix differs between the two homes (`tool.typos.` here, bare
 # `default.` there), so a copied snippet silently does nothing.
 Alph = "Alph"
+# os.O_WRONLY, listed bare in cspell.config.yaml.
+WRONLY = "WRONLY"
 
 # Hidden paths are skipped by default, and that decision is left as-is:
 # .github/workflows/*.yaml, .ruff.toml, .pre-commit-config.yaml and .actrc are
