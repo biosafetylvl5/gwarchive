@@ -492,8 +492,8 @@ def _ancestor_prefixes(repo: Repo, folder: Path) -> set[str]:
     return found
 
 
-def _unset_fix(repo: Repo) -> str:
-    return f"git -C {shlex.quote(str(repo.path))} config --unset gwarchive.git.repo"
+def _unset_fix(repo: Repo, key: str = "gwarchive.git.repo") -> str:
+    return f"git -C {shlex.quote(str(repo.path))} config --unset {shlex.quote(key)}"
 
 
 def _stored_name(repo: Repo, folder: Path, owner: str) -> None:
@@ -843,9 +843,7 @@ def preflight(
                     f"the repository sets {', '.join(redirects)}, which decides the address git "
                     "talks to, so the server copy cannot be trusted"
                 )
-                repo.fixes += [
-                    f"git -C {shlex.quote(str(repo.path))} config --unset {key}" for key in redirects
-                ]
+                repo.fixes += [_unset_fix(repo, key) for key in redirects]
                 continue
             # `git -c key=value` splits the pair at the FIRST `=`, so a key
             # whose subsection holds one cannot be addressed: the blanking
@@ -863,9 +861,7 @@ def preflight(
                     f"the repository sets {', '.join(ambiguous)}, whose subsection contains '=', "
                     "so git cannot blank the command it names"
                 )
-                repo.fixes += [
-                    f"git -C {shlex.quote(str(repo.path))} config --unset {key}" for key in ambiguous
-                ]
+                repo.fixes += [_unset_fix(repo, key) for key in ambiguous]
                 continue
             local_http = sorted(key for key in repo.local_keys if key.startswith("http."))
             if local_http:
@@ -876,9 +872,7 @@ def preflight(
                     f"the repository sets {', '.join(local_http)}, which lets it write files "
                     "during a run that is meant to be read-only"
                 )
-                repo.fixes += [
-                    f"git -C {shlex.quote(str(repo.path))} config --unset {key}" for key in local_http
-                ]
+                repo.fixes += [_unset_fix(repo, key) for key in local_http]
                 continue
             if not check_server(repo, fg, forge_):
                 continue

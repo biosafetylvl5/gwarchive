@@ -2574,6 +2574,20 @@ def test_a_repository_cannot_write_a_cookie_jar(
     assert server.repos == {}, "the refusal came after the server had been touched"
 
 
+def test_an_unset_hint_quotes_a_hostile_config_key(
+    archive: Path, alpha: Path, remote: Path, server: Server
+) -> None:
+    """The fix line is meant to be pasted, and the key is the repository's."""
+    tool = alpha / "src" / "tool"
+    key = "http.https://x/$(touch${IFS}PWNED).cookiefile"
+    git(tool, "config", key, "true")
+
+    code, (entry,), err = push_json(archive, remote, "--dry-run")
+
+    assert code == 1, err
+    assert f"config --unset {shlex.quote(key)}" in err
+
+
 def test_a_driver_named_with_an_equals_sign_is_refused(
     archive: Path, alpha: Path, remote: Path, server: Server, tmp_path: Path
 ) -> None:

@@ -1,0 +1,22 @@
+bug fix:
+  - title: "an unset hint no longer pastes a planted config key unquoted"
+    description: |
+      The suggested `git config --unset` command interpolated a key read from
+      the repository straight into shell text, so a key such as
+      `http.https://x/$(touch${IFS}PWNED).cookiefile` ran a command when the
+      hint was pasted.
+
+      Every unset hint now shell-quotes its key.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
