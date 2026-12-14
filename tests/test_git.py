@@ -2792,6 +2792,31 @@ def test_lfs_used_does_not_read_through_a_special_gitattributes(tmp_path: Path) 
     assert result == [False], "reading .gitattributes blocked on something that is not a file"
 
 
+def test_a_config_include_fifo_is_a_repository_error_not_a_hang(tmp_path: Path) -> None:
+    """A FIFO include blocks `config --list` forever, so discovery must bound it."""
+    import time
+
+    folder = tmp_path / "folder"
+    repo_path = make_repo(folder / "tool")
+    pipe = folder / "pipe"
+    os.mkfifo(pipe)
+    with (repo_path / ".git" / "config").open("a") as fh:
+        fh.write(f"[include]\n\tpath = {pipe}\n")
+    cfg = GitConfig(
+        url="https://example.invalid",
+        git="ssh://g/{owner}/{repo}.git",
+        owner="o",
+        token_cmd="true",
+        timeout=1,
+    )
+
+    start = time.monotonic()
+    (repo,) = gitrepo.discover(folder, cfg)
+
+    assert time.monotonic() - start < 10
+    assert repo.error == "reading the repository config timed out"
+
+
 def test_a_plain_directory_is_not_read_as_a_copy_of_the_repository(
     archive: Path, remote: Path, server: Server
 ) -> None:

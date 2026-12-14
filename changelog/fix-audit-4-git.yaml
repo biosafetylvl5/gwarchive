@@ -88,3 +88,25 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a config include that is a fifo is a repository error instead of a hang"
+    description: |
+      `git config --list` followed `include.path` to a FIFO and blocked
+      forever, discovery included and `--dry-run` included, stalling the whole
+      batch.
+
+      The config read and discovery's `rev-parse` now carry the configured
+      timeout, and a timeout turns into a repository error for that repository
+      alone.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

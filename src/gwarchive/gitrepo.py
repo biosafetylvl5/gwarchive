@@ -374,17 +374,19 @@ def _candidates(folder: Path) -> list[Path]:
     return found
 
 
-def _read_config(path: Path) -> tuple[dict[str, list[str]], set[str]]:
+def _read_config(path: Path, timeout: float | None = None) -> tuple[dict[str, list[str]], set[str]]:
     """The merged config, and which keys the repository itself set.
 
     ``--show-scope`` emits ``scope\0key\nvalue\0``. The scope is what
     separates "the user configured this" from "the folder did", and only the
     second is untrusted -- a repository inside an archive folder is writable
-    by anything working in that folder.
+    by anything working in that folder. An included FIFO would block forever.
     """
-    proc = external.run_git(["config", "--list", "-z", "--show-scope"], cwd=path)
+    proc = external.run_git(["config", "--list", "-z", "--show-scope"], cwd=path, timeout=timeout)
     config: dict[str, list[str]] = {}
     local: set[str] = set()
+    if proc.returncode == -9:
+        raise TimeoutError
     if proc.returncode != 0:
         return config, local
     fields = proc.stdout.split("\0")
@@ -432,13 +434,21 @@ def discover(folder: Path, cfg: GitConfig) -> list[Repo]:
             # An empty or broken .git must fail here, not walk up into the
             # enclosing repository: that reported one git dir for two paths.
             env={"GIT_CEILING_DIRECTORIES": str(path.parent.resolve())},
+            timeout=cfg.timeout,
         )
+        if proc.returncode == -9:
+            repos.append(Repo(path, rel, path, False, error="reading the repository config timed out"))
+            continue
         lines = proc.stdout.splitlines()
         if proc.returncode != 0 or len(lines) < 3:
             repos.append(Repo(path, rel, path, False, skipped="not a readable git repository"))
             continue
         common, git_dir, bare = Path(lines[0]).resolve(), Path(lines[1]).resolve(), lines[2] == "true"
-        config, local_keys = _read_config(path)
+        try:
+            config, local_keys = _read_config(path, cfg.timeout)
+        except TimeoutError:
+            repos.append(Repo(path, rel, common, bare, error="reading the repository config timed out"))
+            continue
         repo = Repo(path, rel, common, bare, config=config, local_keys=local_keys)
         repos.append(repo)
         skip = git_bool(repo.first("gwarchive.git.skip"))
@@ -594,19 +604,22 @@ def check_server(repo: Repo, fg: FolderGit, forge_: Forge) -> bool:
     repo.archived = bool(data.get("archived"))
     if recorded != repo.rel:
         other = fg.folder / recorded
-        if (
-            repo.stored
-            # `git config` walks up: reading it in a plain directory reports
-            # the enclosing repository's config, which would make any
-            # leftover directory of that name look like a copy.
-            and (other / ".git").exists()
-            and _read_config(other)[0].get("gwarchive.git.repo", [""])[-1].endswith(f"/{repo.repo}")
-        ):
-            repo.error = (
-                f"{repo.rel} has the stored name of {recorded}, which still exists: this looks like a copy"
-            )
-            repo.fixes.append(_unset_fix(repo))
-            return False
+        # `git config` walks up: reading it in a plain directory reports
+        # the enclosing repository's config, which would make any
+        # leftover directory of that name look like a copy.
+        if repo.stored and (other / ".git").exists():
+            try:
+                other_config, _ = _read_config(other, forge_.cfg.timeout)
+            except TimeoutError:
+                repo.error = f"reading the config of {recorded} timed out"
+                return False
+            if other_config.get("gwarchive.git.repo", [""])[-1].endswith(f"/{repo.repo}"):
+                repo.error = (
+                    f"{repo.rel} has the stored name of {recorded}, which still exists: "
+                    "this looks like a copy"
+                )
+                repo.fixes.append(_unset_fix(repo))
+                return False
     if data.get("description") != description_for(fg.folder, repo.rel):
         repo.describe = description_for(fg.folder, repo.rel)
     return True
