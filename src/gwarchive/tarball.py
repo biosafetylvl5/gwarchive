@@ -37,6 +37,8 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
+import typer
+
 from gwarchive import external
 from gwarchive.external import tail
 from gwarchive.naming import TOMBSTONE_NAME, _reserved_member
@@ -338,7 +340,13 @@ def _vet_member(info: tarfile.TarInfo, folder: Path) -> str | None:
     return "local"
 
 
-_DIR_OPEN_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+# Spelled through getattr: neither flag exists on Windows, and a missing one is
+# an AttributeError at IMPORT of a module every command loads (see agentconf).
+_DIR_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+# shortcut: Windows has no dir_fd, so there members are written by path through
+# tarfile's data filter, which keeps the vet-then-write race the fd walk closes
+# (planting a symlink there needs privileges). Port the walk if agents run there.
+_FD_WALK = os.open in os.supports_dir_fd and hasattr(os, "O_DIRECTORY")
 
 
 def _member_parts(name: str) -> list[str]:
@@ -431,6 +439,45 @@ def _write_dir(info: tarfile.TarInfo, parent_fd: int, leaf: str) -> None:
         os.close(dir_fd)
 
 
+def _collision(prior: str, info: tarfile.TarInfo, archive_name: str, remote_target: str | None) -> typer.Exit:
+    return die(
+        f"{archive_name} holds {prior} and {info.name}, which are one file here.",
+        fix=(
+            f"rclone copyto {shlex.quote(remote_target or archive_name)}"
+            f" {shlex.quote(archive_name)}"
+            f" && tar -xf {shlex.quote(archive_name)}"
+            " -C /path/on/a/case-sensitive/volume"
+            "   # fetch the object again and extract onto a case-sensitive"
+            " volume: the archive came from one, so both members are real"
+        ),
+    )
+
+
+def _write_by_path(
+    archive: tarfile.TarFile,
+    info: tarfile.TarInfo,
+    folder: Path,
+    claimed: dict[tuple[int, int], str],
+    *,
+    archive_name: str,
+    remote_target: str | None,
+) -> tuple[int, int] | None:
+    """The member written by path, where there is no dir_fd (Windows)."""
+    target = folder / info.name
+    if info.isfile() and os.path.lexists(target) and (target.is_symlink() or not target.is_dir()):
+        found = target.lstat()
+        prior = claimed.get((found.st_dev, found.st_ino))
+        if prior is not None:
+            raise _collision(prior, info, archive_name, remote_target)
+        # Unlinked first, for the same hard-link reason as _write_file.
+        target.unlink()
+    archive.extract(info, path=str(folder), filter="data")
+    if not info.isfile():
+        return None
+    found = target.stat()
+    return (found.st_dev, found.st_ino)
+
+
 def _write_file(
     archive: tarfile.TarFile,
     info: tarfile.TarInfo,
@@ -450,17 +497,7 @@ def _write_file(
             raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), info.name)
         prior = claimed.get((st.st_dev, st.st_ino))
         if prior is not None:
-            raise die(
-                f"{archive_name} holds {prior} and {info.name}, which are one file here.",
-                fix=(
-                    f"rclone copyto {shlex.quote(remote_target or archive_name)}"
-                    f" {shlex.quote(archive_name)}"
-                    f" && tar -xf {shlex.quote(archive_name)}"
-                    " -C /path/on/a/case-sensitive/volume"
-                    "   # fetch the object again and extract onto a case-sensitive"
-                    " volume: the archive came from one, so both members are real"
-                ),
-            )
+            raise _collision(prior, info, archive_name, remote_target)
         # Unlinked, not truncated in place: a hard link would rewrite a file
         # outside the folder, and a symlink would write through to its target.
         os.unlink(leaf, dir_fd=parent_fd)
@@ -507,6 +544,10 @@ def _extract_member(
     identity, or None for a directory."""
     parts = _member_parts(info.name)
     try:
+        if not _FD_WALK:
+            return _write_by_path(
+                archive, info, folder, claimed, archive_name=archive_name, remote_target=remote_target
+            )
         if not parts:
             if not info.isdir():
                 raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), info.name)
@@ -560,7 +601,7 @@ def extract_archive(path: Path, folder: Path, codec: str, *, remote_target: str 
     # overwriting anything, so they are not refused. Upgrade if a member count
     # check ever needs them.
     claimed: dict[tuple[int, int], str] = {}
-    folder_fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    folder_fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY) if _FD_WALK else -1
     try:
         try:
             with _tar_stream(path, codec, write=False) as archive:
@@ -589,7 +630,8 @@ def extract_archive(path: Path, folder: Path, codec: str, *, remote_target: str 
                 fix="--version N restores an older recorded copy   # the remote copy is untouched",
             ) from exc
     finally:
-        os.close(folder_fd)
+        if folder_fd >= 0:
+            os.close(folder_fd)
     if refused:
         noun = "member" if refused == 1 else "members"
         warn(f"Skipped {refused} unsafe or reserved {noun} in {path.name}")

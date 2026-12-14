@@ -150,10 +150,12 @@ compressed:     nas:archive/Project/P0001 Alpha.20260909-101530.tar.zst
 `offload` writes its tombstone **before** deleting, so an interruption reads as
 offloaded-with-leftovers rather than a silently emptied folder.
 
-Extraction vets every member rather than trusting `tarfile`'s `filter="data"`:
-that landed in 3.12 and was backported to 3.11.4, while the floor is 3.11.0 — so
-the vulnerable range is exactly the range nothing exercises. Hence the `3.11.0`
-leg in `tests.yaml`.
+Extraction vets every member, then writes it through directory fds opened with
+`O_NOFOLLOW` rather than by path: a vetted path can be redirected by a symlink
+swapped in before the write, and `tarfile`'s `filter="data"` has the same race.
+Windows has no `dir_fd`, so there `_write_by_path` falls back to that filter;
+`test_without_dir_fd_the_cli_imports_and_extracts_by_path` simulates it, since
+no CI leg runs Windows.
 
 ### Git server
 

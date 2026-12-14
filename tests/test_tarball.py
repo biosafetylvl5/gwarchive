@@ -9,6 +9,8 @@ import io
 import os
 import shutil
 import stat
+import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -570,3 +572,47 @@ def test_unsupported_members_flags_symlinks_and_skips_reserved(tmp_path: Path) -
 
     bad = tarball.unsupported_members(folder)
     assert bad == [folder / "link.txt"]
+
+
+WINDOWS_LIKE = """
+import os, sys
+from pathlib import Path
+for flag in ("O_DIRECTORY", "O_NOFOLLOW", "O_NONBLOCK"):
+    delattr(os, flag)
+os.supports_dir_fd.discard(os.open)
+import gwarchive.commands  # every module, as the Windows binary loads them
+from gwarchive import tarball
+assert not tarball._FD_WALK
+print(tarball.extract_archive(Path(sys.argv[1]), Path(sys.argv[2]), "tar.gz"))
+"""
+
+
+@pytest.mark.skipif(not hasattr(tarfile, "data_filter"), reason='the by-path write needs filter="data"')
+def test_without_dir_fd_the_cli_imports_and_extracts_by_path(tmp_path: Path) -> None:
+    """Windows has no O_DIRECTORY, O_NOFOLLOW or dir_fd. Reading the flags at
+    import broke every command there, and the fd walk cannot run at all.
+    """
+    obj = tmp_path / "w.tar.gz"
+    with tarfile.open(obj, "w:gz") as tar:
+        sub = tarfile.TarInfo("sub")
+        sub.type = tarfile.DIRTYPE
+        tar.addfile(sub)
+        for name in ("sub/x.txt", "a.txt"):
+            info = tarfile.TarInfo(name)
+            info.size = 3
+            tar.addfile(info, io.BytesIO(b"new"))
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("old")
+    os.link(outside, dest / "a.txt")
+
+    proc = subprocess.run(
+        [sys.executable, "-c", WINDOWS_LIKE, str(obj), str(dest)], capture_output=True, text=True, check=False
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.split()[-1] == "3"
+    assert (dest / "sub" / "x.txt").read_text() == "new"
+    assert (dest / "a.txt").read_text() == "new"
+    assert outside.read_text() == "old"
