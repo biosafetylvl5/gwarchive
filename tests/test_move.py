@@ -797,3 +797,18 @@ def test_a_subfolder_filed_into_another_folder_gets_its_prefix(
     assert result.exit_code == 0, result.stderr
     assert (archive / "Project" / "P0002 Beta" / expected).is_dir()
     assert run("verify", "--path", archive).exit_code == 0
+
+
+def test_the_bury_hint_is_omitted_when_the_source_is_already_in_a_category(
+    archive: Path,
+) -> None:
+    """`mv A1 P2` hinted `mv '<archive>/Archive/A0001 Old1' Archive`, which
+    then failed as 'Source and destination are the same'.
+    """
+    run("create", "A", "Old1", "--path", archive)
+    run("create", "P", "Alpha", "--path", archive)
+    run("create", "P", "Beta", "--path", archive)
+    result = run("mv", "A1", "P2", "--path", archive)
+    assert result.exit_code == 2
+    assert "would sit inside a folder" in result.stderr
+    assert "try:" not in result.stderr

@@ -91,3 +91,22 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "the bury refusal no longer hints at a move onto the source's own category"
+    description: |
+      Moving a folder that already lived in `Archive` into another folder
+      suggested `mv '<archive>/Archive/A0001 Old1' Archive`, which failed as
+      'Source and destination are the same'. The hint is now omitted when the
+      source is already filed at a category's level.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/destination.py
+        - tests/test_move.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

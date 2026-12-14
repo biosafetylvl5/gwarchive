@@ -278,14 +278,25 @@ def check_prefix_available(target: Path, base_path: Path, source_path: Path, *, 
         # prefixed folder nested deeper is invisible: its number is reissued to
         # a new folder, the original drops out of every lookup, and moving it
         # back is refused as taken.
+        source_parent_parts = parts_below(source_path.parent, base_path)
+        source_in_category = (
+            source_parent_parts is not None
+            and len(source_parent_parts) == 1
+            and source_parent_parts[0].upper() in CATEGORY_BY_NAME
+        )
         raise die(
             f"{display(target, base_path)} would sit inside a folder, not a category.\n"
             f"Prefixes only resolve at a category's own level, so {prefix} would vanish from "
             "find, cd and number allocation.",
             # The verb and the path, not the target's prefix: that named
             # whatever unrelated folder held the number, and told a copy to
-            # move the original it was copying.
-            fix=f"{program()} {'mv' if moving else 'cp'} {shlex.quote(str(source_path))} Archive",
+            # move the original it was copying. A source already filed at a
+            # category's level has no better category to be pointed at.
+            fix=(
+                None
+                if source_in_category
+                else f"{program()} {'mv' if moving else 'cp'} {shlex.quote(str(source_path))} Archive"
+            ),
             code=2,
         )
 
