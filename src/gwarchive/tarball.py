@@ -25,7 +25,6 @@ tarball.pick_codec().
 
 # cspell:ignore EEXIST EISDIR ENOTDIR
 import contextlib
-import copy
 import errno
 import hashlib
 import os
@@ -339,6 +338,201 @@ def _vet_member(info: tarfile.TarInfo, folder: Path) -> str | None:
     return "local"
 
 
+_DIR_OPEN_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _member_parts(name: str) -> list[str]:
+    return [part for part in name.split("/") if part not in ("", ".")]
+
+
+@contextmanager
+def _parent_dir(root_fd: int, parts: Sequence[str]) -> Iterator[int]:
+    """Open each parent component below root_fd without following symlinks,
+    creating missing directories as needed."""
+    opened: list[int] = []
+    current = root_fd
+    try:
+        for part in parts:
+            try:
+                nxt = os.open(part, _DIR_OPEN_FLAGS, dir_fd=current)
+            except FileNotFoundError:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(part, 0o777, dir_fd=current)
+                nxt = os.open(part, _DIR_OPEN_FLAGS, dir_fd=current)
+            opened.append(nxt)
+            current = nxt
+        yield current
+    finally:
+        for fd in reversed(opened):
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+
+def _clamped_mode(mode: int) -> int:
+    """No high bits, no group/other write, owner rw -- as tarfile's data filter
+    does. Applied here on every Python because extraction no longer calls
+    tarfile.extract."""
+    mode &= 0o755
+    if not mode & 0o100:
+        mode &= ~0o111
+    return mode | 0o600
+
+
+def _unpack_fix(info: tarfile.TarInfo, folder: Path, exc: OSError) -> str:
+    """The hint for an unpack failure: the obstacle, full disk, or permission."""
+    folder_arg = shlex.quote(str(folder))
+    if exc.errno in (errno.EEXIST, errno.EISDIR, errno.ENOTDIR):
+        target = folder / info.name
+        # The thing in the way can be a FILE where a parent directory of the
+        # member belongs, not the member itself.
+        obstacle = next(
+            (
+                p
+                for p in [*reversed(target.parents), target]
+                if p.is_relative_to(folder) and p != folder and os.path.lexists(p) and not p.is_dir()
+            ),
+            target,
+        )
+        aside = shlex.quote(str(obstacle))
+        return (
+            f"mv {aside} {shlex.quote(str(obstacle) + '.local')}"
+            f"   # in the way of the archive's {shlex.quote(info.name)}"
+            " -- move it aside, then retry; the remote copy is untouched"
+        )
+    if exc.errno == errno.ENOSPC:
+        # A full disk leaves a prefix of the member behind and chmod has
+        # nothing to do with it.
+        return f"df -h {folder_arg}   # free space, then retry; the remote copy is untouched"
+    return f"chmod -R u+w {folder_arg}   # then retry; the remote copy is untouched"
+
+
+def _write_dir(info: tarfile.TarInfo, parent_fd: int, leaf: str) -> None:
+    try:
+        st = os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if not stat.S_ISDIR(st.st_mode):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), info.name)
+        dir_fd = os.open(leaf, _DIR_OPEN_FLAGS, dir_fd=parent_fd)
+        try:
+            if info.mtime is not None:
+                os.utime(dir_fd, (info.mtime, info.mtime))
+        finally:
+            os.close(dir_fd)
+        return
+    os.mkdir(leaf, 0o777, dir_fd=parent_fd)
+    dir_fd = os.open(leaf, _DIR_OPEN_FLAGS, dir_fd=parent_fd)
+    try:
+        os.fchmod(dir_fd, _clamped_mode(info.mode))
+        if info.mtime is not None:
+            os.utime(dir_fd, (info.mtime, info.mtime))
+    finally:
+        os.close(dir_fd)
+
+
+def _write_file(
+    archive: tarfile.TarFile,
+    info: tarfile.TarInfo,
+    parent_fd: int,
+    leaf: str,
+    claimed: dict[tuple[int, int], str],
+    *,
+    archive_name: str,
+    remote_target: str | None,
+) -> tuple[int, int]:
+    try:
+        st = os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if stat.S_ISDIR(st.st_mode):
+            raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), info.name)
+        prior = claimed.get((st.st_dev, st.st_ino))
+        if prior is not None:
+            raise die(
+                f"{archive_name} holds {prior} and {info.name}, which are one file here.",
+                fix=(
+                    f"rclone copyto {shlex.quote(remote_target or archive_name)}"
+                    f" {shlex.quote(archive_name)}"
+                    f" && tar -xf {shlex.quote(archive_name)}"
+                    " -C /path/on/a/case-sensitive/volume"
+                    "   # fetch the object again and extract onto a case-sensitive"
+                    " volume: the archive came from one, so both members are real"
+                ),
+            )
+        # Unlinked, not truncated in place: a hard link would rewrite a file
+        # outside the folder, and a symlink would write through to its target.
+        os.unlink(leaf, dir_fd=parent_fd)
+    mode = _clamped_mode(info.mode)
+    fd = os.open(
+        leaf,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        mode,
+        dir_fd=parent_fd,
+    )
+    try:
+        source = archive.extractfile(info)
+        if source is None:
+            raise tarfile.TarError(f"no data for {info.name}")
+        dst = os.fdopen(fd, "wb", buffering=0, closefd=False)
+        try:
+            tarfile.copyfileobj(source, dst)  # type: ignore[attr-defined]
+        finally:
+            dst.close()
+        os.fchmod(fd, mode)
+        if info.mtime is not None:
+            os.utime(fd, (info.mtime, info.mtime))
+        written = os.fstat(fd)
+    except (OSError, tarfile.TarError, EOFError):
+        with contextlib.suppress(OSError):
+            os.unlink(leaf, dir_fd=parent_fd)
+        raise
+    finally:
+        os.close(fd)
+    return (written.st_dev, written.st_ino)
+
+
+def _extract_member(
+    archive: tarfile.TarFile,
+    info: tarfile.TarInfo,
+    folder: Path,
+    folder_fd: int,
+    claimed: dict[tuple[int, int], str],
+    *,
+    archive_name: str,
+    remote_target: str | None,
+) -> tuple[int, int] | None:
+    """Write one vetted member through directory fds. Returns the new file's
+    identity, or None for a directory."""
+    parts = _member_parts(info.name)
+    try:
+        if not parts:
+            if not info.isdir():
+                raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), info.name)
+            if info.mtime is not None:
+                os.utime(folder_fd, (info.mtime, info.mtime))
+            return None
+        with _parent_dir(folder_fd, parts[:-1]) as parent_fd:
+            if info.isdir():
+                _write_dir(info, parent_fd, parts[-1])
+                return None
+            return _write_file(
+                archive,
+                info,
+                parent_fd,
+                parts[-1],
+                claimed,
+                archive_name=archive_name,
+                remote_target=remote_target,
+            )
+    except OSError as exc:
+        raise die(
+            f"Could not unpack {info.name} into {folder.name}: {exc.strerror or exc}",
+            fix=_unpack_fix(info, folder, exc),
+        ) from exc
+
+
 def extract_archive(path: Path, folder: Path, codec: str, *, remote_target: str | None = None) -> int:
     """Unpack ``path`` into ``folder``. Returns the members it accounted for.
 
@@ -352,14 +546,13 @@ def extract_archive(path: Path, folder: Path, codec: str, *, remote_target: str 
 
     Vetted and extracted one member at a time, because the stream is not
     seekable. An unsafe or reserved member is dropped with a warning rather
-    than aborting a restore that is otherwise sound.
+    than aborting a restore that is otherwise sound. Every write goes through
+    directory fds opened with O_NOFOLLOW, so a parent directory swapped for a
+    symlink after vetting cannot redirect it outside the folder.
     """
     written = 0
     refused = 0
     accounted_refused = 0
-    # The member whose bytes are on disk right now, if any: a cut stream stops
-    # mid-write, and what it leaves is a prefix of the file, not the file.
-    partial: Path | None = None
     # (st_dev, st_ino) -> the member that wrote it. On a volume that folds case
     # or Unicode normalization, two members can name one file: the second
     # overwrote the first and the count still matched.
@@ -367,123 +560,36 @@ def extract_archive(path: Path, folder: Path, codec: str, *, remote_target: str 
     # overwriting anything, so they are not refused. Upgrade if a member count
     # check ever needs them.
     claimed: dict[tuple[int, int], str] = {}
-    folder_arg = shlex.quote(str(folder))
+    folder_fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        with _tar_stream(path, codec, write=False) as archive:
-            for info in archive:
-                reason = _vet_member(info, folder)
-                if reason is not None:
-                    refused += 1
-                    if reason == "member":
-                        accounted_refused += 1
-                    continue
-                target = folder / info.name
-                try:
-                    if info.isdir() and os.path.lexists(target) and not target.is_dir():
-                        # 3.11.0-3.11.3's directory creation swallowed FileExistsError
-                        # and fell through to applying the mode and timestamp, so both
-                        # landed on whatever file stood where the directory goes.
-                        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), info.name)
-                    # Unlinked, not truncated in place: resolve() cannot see a hard link, and
-                    # tarfile's 'wb' would rewrite the shared inode, changing a file outside the
-                    # folder. is_dir() follows a symlink, so a symlinked subfolder has to be
-                    # asked about separately or it reads as "a directory, leave it".
-                    if (
-                        info.isfile()
-                        and os.path.lexists(target)
-                        and (target.is_symlink() or not target.is_dir())
-                    ):
-                        with contextlib.suppress(OSError):
-                            found = target.lstat()
-                            prior = claimed.get((found.st_dev, found.st_ino))
-                            if prior is not None:
-                                raise die(
-                                    f"{path.name} holds {prior} and {info.name}, which are one file here.",
-                                    fix=(
-                                        f"rclone copyto {shlex.quote(remote_target or path.name)}"
-                                        f" {shlex.quote(path.name)}"
-                                        f" && tar -xf {shlex.quote(path.name)}"
-                                        " -C /path/on/a/case-sensitive/volume"
-                                        "   # fetch the object again and extract onto a case-sensitive"
-                                        " volume: the archive came from one, so both members are real"
-                                    ),
-                                )
-                        target.unlink()
-                    partial = target if info.isfile() else None
-                    if hasattr(tarfile, "data_filter"):
-                        archive.extract(info, path=str(folder), filter="data")
-                    else:  # Python 3.11.0 to 3.11.3, before filter="data" landed
-                        # Clamp modes the way CPython's tarfile.data_filter
-                        # (_get_filtered_attrs) does: no high bits, no group/other
-                        # write, owner rw, and a plain default mode for directories.
-                        safe = copy.copy(info)
-                        if info.isdir():
-                            # 3.11.0-3.11.3 chmod'd a directory it did not
-                            # create, so extracting into an existing 0o700
-                            # folder published it as 0o755. Create it here, then
-                            # hand tarfile the mode it already has.
-                            with contextlib.suppress(FileExistsError):
-                                target.mkdir(parents=True)
-                            safe.mode = stat.S_IMODE(target.stat().st_mode)
-                        else:
-                            mode = info.mode & 0o755
-                            if not mode & 0o100:
-                                mode &= ~0o111
-                            safe.mode = mode | 0o600
-                        archive.extract(safe, path=str(folder))
-                except OSError as exc:
-                    # A read-only file, a directory where the member is a file, a
-                    # file where it is a directory, or a full disk. Whoever called
-                    # this has not touched the tombstone yet, so the recorded copy
-                    # is still there to retry from -- but chmod only helps when the
-                    # obstacle is a permission bit, not a name already taken.
-                    if exc.errno in (errno.EEXIST, errno.EISDIR, errno.ENOTDIR):
-                        # The thing in the way can be a FILE where a parent
-                        # directory of the member belongs, not the member itself.
-                        obstacle = next(
-                            (
-                                p
-                                for p in [*reversed(target.parents), target]
-                                if p.is_relative_to(folder)
-                                and p != folder
-                                and os.path.lexists(p)
-                                and not p.is_dir()
-                            ),
-                            target,
-                        )
-                        aside = shlex.quote(str(obstacle))
-                        fix = (
-                            f"mv {aside} {shlex.quote(str(obstacle) + '.local')}"
-                            f"   # in the way of the archive's {shlex.quote(info.name)}"
-                            " -- move it aside, then retry; the remote copy is untouched"
-                        )
-                    elif exc.errno == errno.ENOSPC:
-                        # A full disk leaves a prefix of the member behind and
-                        # chmod has nothing to do with it.
-                        fix = f"df -h {folder_arg}   # free space, then retry; the remote copy is untouched"
-                    else:
-                        fix = f"chmod -R u+w {folder_arg}   # then retry; the remote copy is untouched"
-                    if partial is not None:
-                        with contextlib.suppress(OSError):
-                            partial.unlink()
-                    raise die(
-                        f"Could not unpack {info.name} into {folder.name}: {exc.strerror or exc}",
-                        fix=fix,
-                    ) from exc
-                partial = None
-                if info.isfile():
-                    with contextlib.suppress(OSError):
-                        found = target.stat()
-                        claimed[(found.st_dev, found.st_ino)] = info.name
-                written += 1
-    except (tarfile.TarError, EOFError) as exc:
-        if partial is not None:
-            with contextlib.suppress(OSError):
-                partial.unlink()
-        raise die(
-            f"{path.name} is truncated or corrupt: {exc}",
-            fix="--version N restores an older recorded copy   # the remote copy is untouched",
-        ) from exc
+        try:
+            with _tar_stream(path, codec, write=False) as archive:
+                for info in archive:
+                    reason = _vet_member(info, folder)
+                    if reason is not None:
+                        refused += 1
+                        if reason == "member":
+                            accounted_refused += 1
+                        continue
+                    identity = _extract_member(
+                        archive,
+                        info,
+                        folder,
+                        folder_fd,
+                        claimed,
+                        archive_name=path.name,
+                        remote_target=remote_target,
+                    )
+                    if identity is not None:
+                        claimed[identity] = info.name
+                    written += 1
+        except (tarfile.TarError, EOFError) as exc:
+            raise die(
+                f"{path.name} is truncated or corrupt: {exc}",
+                fix="--version N restores an older recorded copy   # the remote copy is untouched",
+            ) from exc
+    finally:
+        os.close(folder_fd)
     if refused:
         noun = "member" if refused == 1 else "members"
         warn(f"Skipped {refused} unsafe or reserved {noun} in {path.name}")

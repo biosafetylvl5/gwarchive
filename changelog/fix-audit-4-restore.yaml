@@ -157,3 +157,28 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a parent directory swapped for a symlink could redirect extraction outside the folder"
+    description: |
+      Extraction checked a member's resolved path and then wrote it by path
+      with `tarfile.extract`, leaving a window in which a process flipping a
+      parent directory to an outside symlink could redirect the write.
+
+      Every member is now created through directory fds walked with
+      `O_NOFOLLOW` and `O_EXCL`, with modes clamped and mtime applied on the
+      fd. Extraction no longer depends on `tarfile`'s data filter, so the same
+      code runs on every supported Python including 3.11.0.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+        - tests/test_structure.py
+        - AGENTS.md
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

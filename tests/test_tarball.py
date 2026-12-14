@@ -370,6 +370,46 @@ def test_extraction_refuses_two_members_this_volume_folds_into_one(
     assert "case-sensitive" in err
 
 
+def test_extraction_writes_nothing_outside_when_parent_is_swapped_after_vetting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process flipping a parent directory to a symlink after the path check
+    must not redirect the write. Directory fds opened with O_NOFOLLOW anchor
+    every member inside the folder.
+    """
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    dest = tmp_path / "dest"
+    (dest / "sub").mkdir(parents=True)
+    obj = tmp_path / "swap.tar.gz"
+    with tarfile.open(obj, "w:gz") as tar:
+        info = tarfile.TarInfo("sub/x.txt")
+        info.size = 1
+        tar.addfile(info, io.BytesIO(b"x"))
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+    monkeypatch.setattr(
+        tarfile.TarFile,
+        "extraction_filter",
+        staticmethod(lambda member, *_args: member),
+        raising=False,
+    )
+    real_vet = tarball._vet_member
+
+    def vet_then_swap(info: tarfile.TarInfo, folder: Path) -> str | None:
+        reason = real_vet(info, folder)
+        if info.name == "sub/x.txt":
+            (dest / "sub").rmdir()
+            (dest / "sub").symlink_to(outside)
+        return reason
+
+    monkeypatch.setattr(tarball, "_vet_member", vet_then_swap)
+
+    with pytest.raises(typer.Exit):
+        tarball.extract_archive(obj, dest, "tar.gz")
+
+    assert not (outside / "x.txt").exists()
+
+
 def test_the_collision_hint_says_to_fetch_the_object_again(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
