@@ -342,6 +342,31 @@ def test_restore_with_a_version_skips_a_live_folder_that_has_no_archive(
     assert "not offloaded" in result.stdout
 
 
+def test_restore_does_not_count_a_member_refused_for_a_planted_symlink(
+    archive: Path,
+    tmp_path: Path,
+    sample: Path,
+    rclone_local: list[list[str]],
+    gzip_codec: None,
+) -> None:
+    """A member refused because a local symlink makes its path escape was
+    counted as accounted for, so restore cleared offloaded over missing files
+    and a later keep=1 push pruned the only complete copy.
+    """
+    remote = tmp_path / "remote"
+    assert run("offload", "P1", "--remote", remote, "--yes", "--path", archive).exit_code == 0
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (sample / "sub").symlink_to(outside)
+
+    result = run("restore", "P1", "--yes", "--path", archive)
+
+    assert result.exit_code == 1
+    assert "incomplete" in result.stderr
+    assert tombstone.is_offloaded(sample)
+    assert not (outside / "deep.bin").exists()
+
+
 def test_a_short_legacy_archive_never_clears_offloaded(
     archive: Path, tmp_path: Path, rclone_local: list[list[str]]
 ) -> None:

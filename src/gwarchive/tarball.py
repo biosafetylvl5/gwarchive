@@ -304,8 +304,13 @@ def verify_archive(path: Path, codec: str, expected_members: int) -> None:
         )
 
 
-def _vet_member(info: tarfile.TarInfo, folder: Path) -> bool:
-    """True when a member is safe to write under ``folder``.
+def _vet_member(info: tarfile.TarInfo, folder: Path) -> str | None:
+    """None when a member is safe to write under ``folder``, else why not.
+
+    ``"member"`` is a refusal caused by the member itself -- an absolute path,
+    ``..``, a reserved name, or something other than a plain file or
+    directory. ``"local"`` is a safe-looking member whose path escapes only
+    because a local symlink points out of the folder.
 
     Run on every member on every Python, not just where ``filter="data"`` is
     missing. ``tarfile``'s own filter landed in 3.12 and was backported to
@@ -319,26 +324,31 @@ def _vet_member(info: tarfile.TarInfo, folder: Path) -> bool:
     """
     name = info.name
     if not name or name.startswith("/"):
-        return False
+        return "member"
     if not (info.isfile() or info.isdir()):
-        return False
+        return "member"
     parts = name.split("/")
     if any(part == ".." for part in parts):
-        return False
+        return "member"
     if any(_reserved_member(part) for part in parts):
-        return False
+        return "member"
     root = folder.resolve()
     dest = (root / name).resolve()
-    return dest == root or root in dest.parents
+    if dest == root or root in dest.parents:
+        return None
+    return "local"
 
 
 def extract_archive(path: Path, folder: Path, codec: str) -> int:
     """Unpack ``path`` into ``folder``. Returns the members it accounted for.
 
-    That is every member written plus every one deliberately refused, because
-    callers compare the count with the archive's recorded member count: a
-    refused member did arrive, and counting it as missing made a complete
-    archive from before case-folded reserved names read as truncated.
+    That is every member written plus every one refused for being the member
+    it is (reserved name, not a file or directory, absolute, ``..``, or a link
+    member), because callers compare the count with the archive's recorded
+    member count: such a refused member did arrive, and counting it as missing
+    made a complete archive from before case-folded reserved names read as
+    truncated. A member refused only because a local symlink made its path
+    escape is NOT accounted for: the archive holds data the folder is missing.
 
     Vetted and extracted one member at a time, because the stream is not
     seekable. An unsafe or reserved member is dropped with a warning rather
@@ -346,6 +356,7 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
     """
     written = 0
     refused = 0
+    accounted_refused = 0
     # The member whose bytes are on disk right now, if any: a cut stream stops
     # mid-write, and what it leaves is a prefix of the file, not the file.
     partial: Path | None = None
@@ -360,8 +371,11 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
     try:
         with _tar_stream(path, codec, write=False) as archive:
             for info in archive:
-                if not _vet_member(info, folder):
+                reason = _vet_member(info, folder)
+                if reason is not None:
                     refused += 1
+                    if reason == "member":
+                        accounted_refused += 1
                     continue
                 target = folder / info.name
                 try:
@@ -471,7 +485,7 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
     if refused:
         noun = "member" if refused == 1 else "members"
         warn(f"Skipped {refused} unsafe or reserved {noun} in {path.name}")
-    return written + refused
+    return written + accounted_refused
 
 
 def archive_meta_of(meta: dict[str, object] | None) -> dict[str, object] | None:

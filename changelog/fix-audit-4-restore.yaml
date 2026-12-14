@@ -70,3 +70,27 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a member skipped because of a planted symlink still counted as restored"
+    description: |
+      `extract_archive` returned members written plus every refused member, so
+      a member dropped because a local symlink made its path escape still
+      counted as present. Restore cleared `offloaded_at` with its file missing,
+      and a later keep=1 push could prune the only complete object.
+
+      Refusals count as accounted only when the member itself is the reason.
+      A member whose path escapes through a local symlink now counts as
+      missing, so restore stops as incomplete.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

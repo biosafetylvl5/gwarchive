@@ -47,7 +47,7 @@ def test_extraction_refuses_a_member_under_a_symlinked_subfolder(tmp_path: Path)
     dest.mkdir()
     (dest / "sub").symlink_to("../outside")
 
-    assert tarball.extract_archive(obj, dest, "tar.gz") == 1
+    assert tarball.extract_archive(obj, dest, "tar.gz") == 0
     assert not (tmp_path / "outside" / "x.txt").exists()
 
 
