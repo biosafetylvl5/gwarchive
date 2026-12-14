@@ -2284,6 +2284,33 @@ def test_a_relative_local_remote_names_the_archive_from_inside_it(
     assert (folder / "doc.txt").read_text() == "body\n"
 
 
+@pytest.mark.parametrize("command", ["push", "offload"])
+def test_a_dotdot_remote_through_a_missing_directory_is_still_the_archive(
+    archive: Path,
+    rclone: Callable[..., list[list[str]]],
+    command: str,
+) -> None:
+    """The archive-as-remote walk checks existing ancestors only.
+
+    rclone cleans `..` segments lexically before comparing source and
+    destination, so a path through a directory that does not exist resolves
+    to the archive itself while every exists() probe misses it. Offload then
+    deleted every local file believing the copy had succeeded.
+    """
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+    remote = os.path.join(str(archive), "..", "nope", "..", archive.name)
+
+    res = run(command, "P1", "--no-compress", "--remote", remote, "--yes", "--path", archive)
+
+    assert res.exit_code == 2
+    assert "archive itself" in res.stderr
+    assert calls == []
+    assert (folder / "doc.txt").read_text() == "body\n"
+
+
 def test_a_symlink_made_during_the_git_step_is_not_deleted(
     archive: Path,
     rclone: Callable[..., list[list[str]]],

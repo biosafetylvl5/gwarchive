@@ -130,7 +130,7 @@ def _local_path(target: str) -> Path | None:
         value = rest
     elif not value.startswith("/"):
         return None
-    return Path(value) if value.startswith("/") else Path.cwd() / value
+    return Path(os.path.abspath(value))
 
 
 def refuse_archive_remote(remotes: Sequence[str], base_path: Path, command: str) -> None:

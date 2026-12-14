@@ -23,3 +23,25 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a remote path with dot-dot through a missing directory still named the archive"
+    description: |
+      The archive-as-remote guard probed only ancestors that exist, so a path
+      such as `<archive>/../missing/../<archive name>` matched nothing while
+      rclone cleaned it lexically into the archive root. Offload then copied
+      onto itself, exited 0 and deleted every local file.
+
+      Local target paths are now normalized lexically with `os.path.abspath`,
+      matching rclone's own path cleanup, before the samefile ancestor walk.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/external.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
