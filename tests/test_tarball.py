@@ -370,6 +370,30 @@ def test_extraction_refuses_two_members_this_volume_folds_into_one(
     assert "case-sensitive" in err
 
 
+def test_extraction_replaces_a_symlink_that_collides_with_a_written_member(
+    tmp_path: Path,
+) -> None:
+    """The case-collision check followed a symlink, so a pre-existing
+    `b.txt -> a.txt` looked like the file extraction had just written for
+    `a.txt` and stopped every retry with a false collision.
+    """
+    obj = tmp_path / "pair.tar.gz"
+    with tarfile.open(obj, "w:gz") as tar:
+        for name, payload in (("a.txt", b"a\n"), ("b.txt", b"b\n")):
+            info = tarfile.TarInfo(name)
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "a.txt").write_text("old\n")
+    (dest / "b.txt").symlink_to("a.txt")
+
+    assert tarball.extract_archive(obj, dest, "tar.gz") == 2
+    assert (dest / "a.txt").read_text() == "a\n"
+    assert not (dest / "b.txt").is_symlink()
+    assert (dest / "b.txt").read_text() == "b\n"
+
+
 def test_a_clash_hint_names_the_file_in_the_way_not_the_member(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -94,3 +94,24 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "an existing symlink named like a member falsely stopped extraction as a case collision"
+    description: |
+      The case-collision check followed symlinks, so a local `b.txt -> a.txt`
+      looked like the file extraction had just written for `a.txt`. Extraction
+      stopped with "one file here" on every retry.
+
+      The check now uses `lstat()`, which still sees an existing file written
+      under another casing on a folding volume but not through a symlink.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

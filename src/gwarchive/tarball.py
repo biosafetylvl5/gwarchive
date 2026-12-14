@@ -394,7 +394,7 @@ def extract_archive(path: Path, folder: Path, codec: str) -> int:
                         and (target.is_symlink() or not target.is_dir())
                     ):
                         with contextlib.suppress(OSError):
-                            found = target.stat()
+                            found = target.lstat()
                             prior = claimed.get((found.st_dev, found.st_ino))
                             if prior is not None:
                                 raise die(
