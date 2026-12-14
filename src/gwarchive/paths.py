@@ -4,12 +4,6 @@
 as a failure rather than returning the first match. There is no index or
 database anywhere in this tool -- the filesystem is the source of truth, so
 allocation works by scanning every category including Old/.
-
-`transfer_message` lives here rather than in output because it needs
-`display()`. Moving it up to output would make output reach into layer 2, and
-rewriting its signature to take pre-rendered strings would scatter twenty
-display() calls across its ten call sites in place of the one it makes now.
-One layer down was the cheaper answer than either.
 """
 
 import os
@@ -28,7 +22,7 @@ from gwarchive.naming import (
     folder_prefix,
     normalize_prefix,
 )
-from gwarchive.output import die, error, hint, labelled_message, program
+from gwarchive.output import die, error, hint, program
 
 
 def get_base_path() -> Path:
@@ -56,16 +50,12 @@ def ensure_directory(path: Path) -> bool:
     return True
 
 
-def rel(path: Path, base: Path) -> str:
-    try:
-        return os.path.relpath(str(path), str(base))
-    except ValueError:  # different drive on Windows
-        return str(path)
-
-
 def display(path: Path, base: Path) -> str:
     """Shortest unambiguous rendering of a path for human output."""
-    relative = rel(path, base)
+    try:
+        relative = os.path.relpath(str(path), str(base))
+    except ValueError:  # different drive on Windows
+        relative = str(path)
     return str(path) if relative.startswith("..") else relative
 
 
@@ -228,11 +218,6 @@ def yield_prefix(own: Path, rivals: Iterable[Path]) -> bool:
     except OSError as exc:
         raise die(f"Prefix clash between {own} and {clash[0]}; kept {own}, which is not empty") from exc
     return True
-
-
-def transfer_message(verb: str, source: Path, target: Path, base_path: Path) -> Text:
-    """Two local paths, one per line."""
-    return labelled_message(verb, [("from", display(source, base_path)), ("to", display(target, base_path))])
 
 
 def compute_folder_stats(folder: Path) -> tuple[int, int]:

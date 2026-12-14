@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from rich.text import Text
 
 from gwarchive import clock
 from gwarchive.agentconf import relocate_approval
@@ -38,6 +39,7 @@ from gwarchive.options import (
 )
 from gwarchive.output import (
     die,
+    labelled_message,
     note,
     ok,
     program,
@@ -48,9 +50,13 @@ from gwarchive.paths import (
     ensure_directory,
     resolve_prefix,
     same_entry,
-    transfer_message,
 )
 from gwarchive.tombstone import is_offloaded
+
+
+def transfer_message(verb: str, source: Path, target: Path, base_path: Path) -> Text:
+    """Two local paths, one per line."""
+    return labelled_message(verb, [("from", display(source, base_path)), ("to", display(target, base_path))])
 
 
 def _ignore_reserved(directory: str, names: list[str]) -> list[str]:

@@ -98,11 +98,8 @@ def _category_letter_for_dir(literal: Path, base_path: Path) -> str | None:
     prefix handling that the category form gets. Comparing by ``samefile``
     catches it regardless of the case the user typed.
     """
-    if not literal.is_dir():
-        return None
     for letter, name in CATEGORIES.items():
-        candidate = base_path / name
-        if candidate.is_dir() and os.path.samefile(literal, candidate):
+        if same_entry(literal, base_path / name):
             return letter
     return None
 
