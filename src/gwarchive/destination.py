@@ -334,7 +334,7 @@ def locate_source(source: str, base_path: Path) -> Path:
     """Resolve a source argument, which may be a path or a prefix."""
     source_path = Path(source).expanduser()
     if source_path.exists():
-        return source_path
+        return Path(os.path.abspath(source_path))
     found = resolve_prefix(source, base_path, quiet=True)
     if found:
         return found

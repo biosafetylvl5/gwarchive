@@ -1,0 +1,23 @@
+bug fix:
+  - title: "moving or copying the current directory no longer targets the category itself"
+    description: |
+      `mv . Archive --force` or `cp . A --force` run from inside a folder
+      resolved `.` to a Path whose `.name` is empty. The destination became the
+      category directory itself, and under `--force` its contents were deleted
+      instead of relocating the folder the user was standing in.
+
+      The resolved source is now made absolute, so the folder's real name is
+      used and the command moves or copies that folder into the category.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/destination.py
+        - tests/test_move.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

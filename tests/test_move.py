@@ -674,3 +674,25 @@ def test_the_bury_hint_names_the_source_it_would_file(archive: Path, tmp_path: P
     result = run(verb, outside, archive / "Project" / "P0001 Beta", "--path", archive)
     assert result.exit_code == 2
     assert f"{verb} {shlex.quote(str(outside))} Archive" in result.stderr
+
+
+@pytest.mark.parametrize("verb", ["mv", "cp"])
+def test_dot_source_from_inside_a_folder_relocates_that_folder(
+    archive: Path, folder: Path, monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    """`mv . Archive --force` from inside a folder used to resolve `.` to a
+    Path whose `.name` is "", targeting the category directory itself and
+    rmtree-ing it under --force.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    monkeypatch.chdir(folder)
+    result = run(verb, ".", "Archive", "--force", "--path", archive)
+    assert result.exit_code == 0, result.stderr
+    assert (archive / "Archive").is_dir()
+    assert (archive / "Project").is_dir()
+    if verb == "mv":
+        assert not folder.exists()
+        assert (archive / "Archive" / "P0001 Alpha" / "doc.txt").is_file()
+    else:
+        assert folder.is_dir()
+        assert (archive / "Archive" / "A0001 Alpha" / "doc.txt").is_file()
