@@ -2104,15 +2104,15 @@ def spy_git(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[str], dict[str, 
     return calls
 
 
-def test_only_network_commands_are_bounded_and_pushes_get_a_stall_limit(
+def test_network_and_config_reads_are_bounded_and_pushes_get_a_stall_limit(
     archive: Path, alpha: Path, server: Server, remote: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("GWARCHIVE_GITEA_TIMEOUT", "7")
     calls = spy_git(monkeypatch)
     assert push_json(archive, remote)[0] == 0
     for args, kwargs in calls:
-        if "ls-remote" in args:
-            assert kwargs.get("timeout") == 7
+        if "ls-remote" in args or (args and args[0] in ("rev-parse", "config")):
+            assert kwargs.get("timeout") == 7, args
         else:
             assert kwargs.get("timeout") is None, args
     (push,) = [args for args, _ in calls if "push" in args]
