@@ -799,6 +799,16 @@ def test_a_subfolder_filed_into_another_folder_gets_its_prefix(
     assert run("verify", "--path", archive).exit_code == 0
 
 
+def test_a_subfolder_without_a_descriptor_is_filed_without_a_trailing_space(archive: Path) -> None:
+    run("create", "P", "Alpha", "--path", archive)
+    run("create", "P", "Beta", "--path", archive)
+    sub = archive / "Project" / "P0001 Alpha" / "P0001.01"
+    sub.mkdir()
+    result = run("mv", str(sub), "P2", "--path", archive)
+    assert result.exit_code == 0, result.stderr
+    assert [p.name for p in (archive / "Project" / "P0002 Beta").iterdir()] == ["P0002.01"]
+
+
 def test_the_bury_hint_is_omitted_when_the_source_is_already_in_a_category(
     archive: Path,
 ) -> None:

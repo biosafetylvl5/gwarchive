@@ -144,7 +144,8 @@ def resolve_destination(
             raise typer.Exit(1)
         if sub := SUBFOLDER_RE.match(source_path.name):
             number = allocate_subnumber(dest_folder, dest_prefix)
-            target = dest_folder / f"{dest_prefix}.{number:02d} {sub.group(3) or ''}"
+            desc = f" {sub.group(3)}" if sub.group(3) else ""
+            target = dest_folder / f"{dest_prefix}.{number:02d}{desc}"
         else:
             target = dest_folder / source_path.name
     elif os.sep in destination or destination.startswith("~"):
