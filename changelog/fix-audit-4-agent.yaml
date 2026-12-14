@@ -1,0 +1,23 @@
+bug fix:
+  - title: "an unset search path let the child's shell search the folder"
+    description: |
+      The filtered PATH was only handed over when PATH was set. Launched
+      without PATH, the child got none, and macOS sh/bash fell back to a
+      search list ending in `.` -- the folder run_agent chdirs into -- so a
+      file planted there could run outside the sandbox.
+
+      The child now always gets the filtered PATH, falling back to the
+      system default when nothing survives.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

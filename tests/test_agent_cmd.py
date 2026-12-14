@@ -519,6 +519,21 @@ def test_an_empty_filtered_path_falls_back_to_the_system_default(
     assert launches[0]["env"]["PATH"] == os.defpath
 
 
+def test_a_missing_path_falls_back_to_the_system_default(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    launches: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With PATH unset the child got none, and macOS sh/bash search `.` -- the folder."""
+    user_config.write_text(f'default = "t"\n\n[profile.t]\ncommand = ["{ECHO}"]\n', encoding="utf-8")
+    monkeypatch.delenv("PATH")
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 0, result.output
+    assert launches[0]["env"]["PATH"] == os.defpath
+
+
 def test_a_path_entry_that_symlinks_out_of_the_folder_is_dropped(
     archive: Path,
     folder: Path,

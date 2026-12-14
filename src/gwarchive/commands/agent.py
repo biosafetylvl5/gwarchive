@@ -577,10 +577,10 @@ def agent(
     # profile that sets PATH itself is trusted: it is an executable key and
     # names what runs. Kept out of `environment`, which --json prints as the
     # profile's own env.
-    if raw_path is not None:
-        # An empty filtered PATH would search the cwd -- the folder -- after
-        # run_agent chdirs, which is exactly what this filter exists to stop.
-        launch_env.setdefault("PATH", os.pathsep.join(search) or os.defpath)
+    # An empty filtered PATH -- or none at all when PATH was unset -- would
+    # search the cwd -- the folder -- after run_agent chdirs, which is exactly
+    # what this filter exists to stop.
+    launch_env.setdefault("PATH", os.pathsep.join(search) or os.defpath)
     raise typer.Exit(external.run_agent(argv, launch_env, folder, chosen.replace_process))
 
 
