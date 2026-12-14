@@ -175,7 +175,7 @@ def test_the_patched_functions_are_never_from_imported() -> None:
     importing module, so setattr(tarball, "pick_codec", ...) rebinds a name
     nobody reads. The test that relied on it then passes for the wrong reason --
     on CI, where zstd is absent, the real pick_codec returns "tar.gz" anyway, so
-    all 23 gzip_codec tests would go green with their seam dead.
+    every gzip_codec test would go green with its seam dead.
 
     The parser, not a grep: `from gwarchive.external import` and `from
     .external import` spell the same import, and only the first is a substring

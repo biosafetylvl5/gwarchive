@@ -1,10 +1,10 @@
 """`.access.toml` survives a push and a pull; `.gwarchive-*` still does not.
 
-This pins the naming decision in PLAN-AGENT.md §3. The folder config is
-deliberately NOT in the `.gwarchive-*` namespace, because members of that
-namespace are stripped by three independent mechanisms -- RCLONE_EXCLUDES,
-the tar member filter, and the staging walk -- and a config that describes how
-to work on a project should travel with the project.
+The folder config is deliberately NOT in the `.gwarchive-*` namespace: that
+namespace is dropped by RCLONE_EXCLUDES on the loose-file path and by the tar
+member filter on the compressed path, refused again on extraction, and skipped
+by offload's snapshot and delete walks. A config that describes how to work on
+a project should travel with the project.
 
 That behaviour is invisible until somebody pulls a folder on another machine,
 which is exactly why it is worth a test: nothing else here would notice if a
