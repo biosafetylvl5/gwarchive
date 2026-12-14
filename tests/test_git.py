@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -454,6 +455,16 @@ def test_a_timeout_kills_grandchildren_holding_the_pipes(tmp_path: Path) -> None
     assert time.monotonic() - start < 10
     assert proc.returncode == -9
     assert "timed out" in proc.stderr
+
+
+def test_a_timeout_without_process_groups_still_kills_the_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows has no os.killpg or signal.SIGKILL: AttributeError, not OSError."""
+    monkeypatch.delattr(os, "killpg")
+    cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
+    proc = external._run_bounded(cmd, cwd=None, env=os.environ, timeout=0.5, input_text=None)
+    assert proc.returncode == -9
 
 
 # --- refs ---------------------------------------------------------------------------------

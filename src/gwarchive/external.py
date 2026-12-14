@@ -339,7 +339,7 @@ def _run_bounded(
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
+        except (AttributeError, OSError):  # Windows has neither killpg nor SIGKILL
             proc.kill()
         out, err = proc.communicate()
         return subprocess.CompletedProcess(
