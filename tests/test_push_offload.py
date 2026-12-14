@@ -1847,18 +1847,22 @@ def test_offload_json_with_yes_still_works(
     assert json.loads(res.stdout)  # a document, not a prompt
 
 
-def test_offload_json_dry_run_is_unaffected(
+def test_offload_json_dry_run_without_yes_refuses_like_the_real_run(
     archive: Path,
     rclone: Callable[..., list[list[str]]],
 ) -> None:
-    """A dry run never prompts, so it never had the problem."""
-    rclone()
+    """A dry run must not predict success the real run refuses."""
+    calls = rclone()
     run("create", "P", "Alpha", "--path", archive)
-    (archive / "Project" / "P0001 Alpha" / "data.bin").write_bytes(b"hello world")
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "data.bin").write_bytes(b"hello world")
 
     res = run("offload", "P1", "--remote", "nas:archive", "--json", "--dry-run", "--path", archive)
-    assert res.exit_code == 0
-    assert json.loads(res.stdout)
+    assert res.exit_code == 2
+    assert res.stdout.strip() == ""
+    assert "cannot answer" in res.stderr
+    assert calls == []
+    assert (folder / "data.bin").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -2568,8 +2572,59 @@ def test_offload_rechecks_for_unsupported_members_after_the_prompt(
 
     res = run("offload", "P1", "--no-compress", "--remote", "nas:archive", "--yes", "--path", archive)
 
-    assert res.exit_code == 0
+    assert res.exit_code == 1
     assert "late.txt" in res.stderr
     assert (folder / "late.txt").is_symlink()
     assert (folder / "real.txt").read_text() == "data\n"
+    assert not tombstone.is_offloaded(folder)
+
+
+def test_offload_json_reports_a_symlink_found_after_the_prompt_as_skipped(
+    archive: Path, rclone: Callable[..., list[list[str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A skipped folder still needs a result and a failing exit under --json."""
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "real.txt").write_text("data\n")
+
+    from rich.text import Text
+
+    from gwarchive.commands import upload
+
+    real_confirm = upload.confirm_destructive
+
+    def confirm_then_link(summary: str | Text, prompt: str, *, yes: bool) -> bool:
+        (folder / "late.txt").symlink_to(folder / "real.txt")
+        return real_confirm(summary, prompt, yes=yes)
+
+    monkeypatch.setattr(upload, "confirm_destructive", confirm_then_link)
+
+    res = run(
+        "offload", "P1", "--no-compress", "--remote", "nas:archive", "--yes", "--json", "--path", archive
+    )
+
+    assert res.exit_code == 1
+    (entry,) = json.loads(res.stdout)
+    assert entry["folder"].endswith("P0001 Alpha")
+    assert entry["skipped"] == "unsupported"
+    assert entry["offloaded"] is False
+    assert entry["remotes"] == []
+    assert set(entry) == {
+        "folder",
+        "prefix",
+        "category",
+        "size",
+        "file_count",
+        "remotes",
+        "archive",
+        "pruned",
+        "leftover",
+        "offloaded",
+        "git",
+        "dry_run",
+        "skipped",
+    }
+    assert calls == []
+    assert (folder / "late.txt").is_symlink()
     assert not tombstone.is_offloaded(folder)

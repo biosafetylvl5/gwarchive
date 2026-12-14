@@ -557,9 +557,10 @@ def offload(
         # the real run refuses.
         ensure_scratch_space(scratch, Path(tempfile.gettempdir()))
 
+    if as_json and not yes:
+        raise refuse_unanswerable_prompt("offload asks before deleting local files", retry)
+
     if not dry_run:
-        if as_json and not yes:
-            raise refuse_unanswerable_prompt("offload asks before deleting local files", retry)
         summary = offload_summary(
             measured, remotes, base_path, codec, scratch=scratch, git_lines=git_summary_lines(run)
         )
@@ -595,6 +596,24 @@ def offload(
                     f"skipped {_unsupported_member_report(folder, base_path, bad_links)} -- a symlink "
                     "or special file appeared after the check and would not survive the offload"
                 )
+                results.append(
+                    {
+                        "folder": display(folder, base_path),
+                        "prefix": folder_prefix(folder.name) or "",
+                        "category": cat_name,
+                        "size": size,
+                        "file_count": file_count,
+                        "remotes": carry_remotes(get_recorded_remotes(existing_meta), folder, base_path),
+                        "archive": existing_meta.get("archive"),
+                        "pruned": 0,
+                        "leftover": [],
+                        "offloaded": False,
+                        "git": run.folder_json(folder) if run else None,
+                        "dry_run": dry_run,
+                        "skipped": "unsupported",
+                    }
+                )
+                hard_exit = True
                 continue
 
         pfx = folder_prefix(folder.name) or ""

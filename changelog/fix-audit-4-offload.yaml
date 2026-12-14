@@ -72,3 +72,47 @@ bug fix:
     date:
       start: null
       finish: null
+  - title: "a folder skipped for a late symlink disappeared from offload json and exited zero"
+    description: |
+      The symlink recheck after the confirmation prompt skipped the folder
+      without appending a result or marking the run failed. A `--json` caller
+      saw only the other folders and exit 0, with no way to tell this one had
+      not been offloaded.
+
+      The skipped folder now gets a result carrying `skipped: unsupported`
+      and `offloaded: false` with the same keys as other results, and the run
+      exits 1.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "offload json dry run predicted success the real run refuses"
+    description: |
+      `--json` without `--yes` was refused only outside dry runs, so
+      `offload ... --json --dry-run` exited 0 while the real run exited 2
+      asking for a prompt a json run cannot answer.
+
+      The refusal now runs before the dry-run branch, so the dry run refuses
+      the same invocation the real run refuses.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
