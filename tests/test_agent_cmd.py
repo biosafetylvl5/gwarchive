@@ -128,7 +128,7 @@ def test_json_resolves_a_plan_without_launching(archive: Path, folder: Path, use
 
 def test_placeholders_see_the_folder(archive: Path, folder: Path, user_config: Path) -> None:
     access(folder, 'profile = "sharing"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     payload = plan("agent", "P0001", "--path", archive)
     assert payload["env"] == {"PROJECT": "P0001"}
 
@@ -146,14 +146,14 @@ def test_folder_config_and_flags_both_contribute(archive: Path, folder: Path, us
     run("create", "P", "Beta", "--path", archive)
     run("create", "P", "Gamma", "--path", archive)
     access(folder, 'profile = "sharing"\nshare = ["P0002"]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     payload = plan("agent", "P0001", "--with", "P0003", "--path", archive)
     assert [Path(p).name for p in payload["shares"]] == ["P0002 Beta", "P0003 Gamma"]
 
 
 def test_explicit_profile_beats_the_folder(archive: Path, folder: Path, user_config: Path) -> None:
     access(folder, 'profile = "sharing"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     assert plan("agent", "P0001", "--profile", "plain", "--path", archive)["profile"] == "plain"
 
 
@@ -183,7 +183,7 @@ def test_an_unapproved_config_is_refused(archive: Path, folder: Path, user_confi
 
 def test_a_changed_config_is_refused(archive: Path, folder: Path, user_config: Path) -> None:
     access(folder, 'profile = "plain"\n')
-    assert run("agent", "P0001", "--approve", "--path", archive).exit_code == 0
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
     access(folder, 'profile = "sharing"\n')
     result = run("agent", "P0001", "--path", archive)
     assert result.exit_code == 2
@@ -250,12 +250,22 @@ def test_show_works_on_an_unapproved_folder(archive: Path, folder: Path, user_co
 
 def test_approve_then_run_is_accepted(archive: Path, folder: Path, user_config: Path) -> None:
     access(folder, 'profile = "plain"\n')
-    assert run("agent", "P0001", "--approve", "--path", archive).exit_code == 0
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
     assert plan("agent", "P0001", "--path", archive)["approval"] == "ok"
 
 
+def test_declining_the_question_records_nothing(archive: Path, folder: Path, user_config: Path) -> None:
+    """Showing the file is not approving it; the answer is what records it."""
+    access(folder, 'profile = "plain"\n')
+    declined = run("agent", "P0001", "--approve", "--path", archive, input="n\n")
+    assert declined.exit_code != 0
+    refused = run("agent", "P0001", "--path", archive)
+    assert refused.exit_code == 2
+    assert "has not been approved" in refused.output
+
+
 def test_approve_without_a_config_is_refused(archive: Path, folder: Path, user_config: Path) -> None:
-    result = run("agent", "P0001", "--approve", "--path", archive)
+    result = run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     assert result.exit_code == 2
 
 
@@ -341,9 +351,9 @@ def test_env_reaches_the_agent_expanded(
     archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
 ) -> None:
     access(folder, 'profile = "sharing"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     run("agent", "P0001", "--path", archive)
-    assert launches[0]["env"] == {"PROJECT": "P0001"}
+    assert launches[0]["env"]["PROJECT"] == "P0001"
 
 
 def test_exec_false_is_honoured(
@@ -424,7 +434,13 @@ def test_a_planted_binary_in_the_folder_does_not_win(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """The concrete attack: a relative PATH entry plus a writable folder."""
+    """The concrete attack: a relative PATH entry, standing INSIDE the folder.
+
+    Running `g agent` from the folder is the ordinary case: the cwd is the one
+    the agent can write. A relative PATH entry then matches the folder's own
+    `bin/mytool`, and resolving that match against the cwd made it absolute --
+    so the planted binary was launched as the user, outside the sandbox.
+    """
     real = tmp_path / "realbin"
     real.mkdir()
     (real / "mytool").write_text("#!/bin/sh\necho real\n")
@@ -435,10 +451,154 @@ def test_a_planted_binary_in_the_folder_does_not_win(
     (planted / "mytool").chmod(0o755)
     user_config.write_text('default = "t"\n\n[profile.t]\ncommand = ["mytool"]\n', encoding="utf-8")
     # A relative entry FIRST, which is the whole hazard.
-    monkeypatch.setenv("PATH", f"bin:{real}")
+    monkeypatch.setenv("PATH", os.pathsep.join(["bin", str(real)]))
+    monkeypatch.chdir(folder)
     run("agent", "P0001", "--path", archive)
     assert launches, "should have launched"
-    assert Path(launches[0]["argv"][0]).parent == real, launches[0]["argv"][0]
+    resolved = Path(launches[0]["argv"][0])
+    assert resolved == (real / "mytool").resolve(), resolved
+    assert not resolved.is_relative_to(folder.resolve()), resolved
+
+
+def test_a_planted_binary_in_an_in_archive_path_entry_does_not_win(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    launches: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """`uv run`, a venv or direnv put `<folder>/.venv/bin` FIRST on PATH.
+
+    That entry is absolute and inside the folder, so the relative-entry rule
+    above never sees it, and the folder is writable by the agent about to run.
+    The entry is dropped, and the child is handed the filtered PATH because it
+    starts in the folder: an unfiltered one lets its own `#!/usr/bin/env sh`
+    wrappers resolve from a `bin`, `.` or in-archive entry.
+    """
+    real = tmp_path / "realbin"
+    real.mkdir()
+    (real / "mytool").write_text("#!/bin/sh\necho real\n")
+    (real / "mytool").chmod(0o755)
+    planted = folder / ".venv" / "bin"
+    planted.mkdir(parents=True)
+    (planted / "mytool").write_text("#!/bin/sh\necho planted\n")
+    (planted / "mytool").chmod(0o755)
+    user_config.write_text('default = "t"\n\n[profile.t]\ncommand = ["mytool"]\n', encoding="utf-8")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(planted), "bin", str(real)]))
+    monkeypatch.chdir(folder)
+    run("agent", "P0001", "--path", archive)
+    assert Path(launches[0]["argv"][0]) == (real / "mytool").resolve()
+    handed = launches[0]["env"]["PATH"].split(os.pathsep)
+    assert all(os.path.isabs(entry) for entry in handed), handed
+    assert not any(Path(entry).resolve().is_relative_to(archive.resolve()) for entry in handed), handed
+
+
+def _executable(directory: Path, name: str = "mytool") -> Path:
+    """A stand-in binary, executable and outside the archive."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / name
+    path.write_text("#!/bin/sh\necho real\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def test_an_empty_filtered_path_falls_back_to_the_system_default(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    launches: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`PATH=""` makes exec search the cwd, which after the chdir is the folder."""
+    planted = folder / ".venv" / "bin"
+    _executable(planted)
+    user_config.write_text(f'default = "t"\n\n[profile.t]\ncommand = ["{ECHO}"]\n', encoding="utf-8")
+    monkeypatch.setenv("PATH", str(planted))
+    run("agent", "P0001", "--path", archive)
+    assert launches[0]["env"]["PATH"] == os.defpath
+
+
+def test_a_missing_path_falls_back_to_the_system_default(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    launches: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With PATH unset the child got none, and macOS sh/bash search `.` -- the folder."""
+    user_config.write_text(f'default = "t"\n\n[profile.t]\ncommand = ["{ECHO}"]\n', encoding="utf-8")
+    monkeypatch.delenv("PATH")
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 0, result.output
+    assert launches[0]["env"]["PATH"] == os.defpath
+
+
+def test_a_path_entry_that_symlinks_out_of_the_folder_is_dropped(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    launches: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """`<folder>/.venv -> /elsewhere` resolves outside, so realpath alone kept it.
+
+    The entry still STANDS inside the folder, which the agent can write, so it
+    is dropped by its spelling as well as by where it points.
+    """
+    outside = tmp_path / "venv" / "bin"
+    _executable(outside)
+    (folder / ".venv").symlink_to(outside.parent)
+    real = _executable(tmp_path / "realbin").parent
+    user_config.write_text('default = "t"\n\n[profile.t]\ncommand = ["mytool"]\n', encoding="utf-8")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(folder / ".venv" / "bin"), str(real)]))
+    run("agent", "P0001", "--path", archive)
+    assert Path(launches[0]["argv"][0]) == (real / "mytool").resolve()
+    assert str(folder / ".venv" / "bin") not in launches[0]["env"]["PATH"].split(os.pathsep)
+
+
+def test_a_symlink_loop_on_path_does_not_crash(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    launches: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """`Path.resolve()` raises RuntimeError on a loop under 3.11 and 3.12; realpath does not."""
+    loop_a = tmp_path / "loopa"
+    loop_b = tmp_path / "loopb"
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+    real = _executable(tmp_path / "realbin").parent
+    user_config.write_text('default = "t"\n\n[profile.t]\ncommand = ["mytool"]\n', encoding="utf-8")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(loop_a), str(real)]))
+    run("agent", "P0001", "--path", archive)
+    assert Path(launches[0]["argv"][0]) == (real / "mytool").resolve()
+
+
+def test_a_binary_resolving_into_the_archive_is_refused(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """An absolute argv[0] is never filtered as a PATH entry, but it can be a link into the archive."""
+    planted = _executable(folder / "bin")
+    user_config.write_text(f'default = "t"\n\n[profile.t]\ncommand = ["{planted}"]\n', encoding="utf-8")
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 2
+    assert "resolves inside the archive" in result.output
+    assert launches == []
+
+
+def test_a_relative_command_path_is_refused(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """`./tool` names the cwd, and the cwd is what the agent can write."""
+    user_config.write_text('default = "t"\n\n[profile.t]\ncommand = ["./mytool"]\n', encoding="utf-8")
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 2
+    assert "relative path" in result.output
+    assert launches == []
 
 
 # ---------------------------------------------------------------------------
@@ -454,7 +614,7 @@ def test_folder_args_are_refused_by_default(archive: Path, folder: Path, user_co
     happens.
     """
     access(folder, 'profile = "plain"\nargs = ["--dangerously-skip-permissions"]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     result = run("agent", "P0001", "--path", archive)
     assert result.exit_code == 2
     assert "allow_folder_args" in result.output
@@ -468,7 +628,7 @@ def test_folder_args_reach_argv_when_the_profile_opts_in(
         encoding="utf-8",
     )
     access(folder, 'profile = "open"\nargs = ["--model", "opus"]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     run("agent", "P0001", "--path", archive)
     assert launches[0]["argv"][1:] == ["--model", "opus"]
 
@@ -482,7 +642,7 @@ def test_folder_args_are_appended_raw(
         encoding="utf-8",
     )
     access(folder, 'profile = "open"\nargs = ["{folder}"]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     run("agent", "P0001", "--path", archive)
     assert launches[0]["argv"][1:] == ["{folder}"]
 
@@ -508,7 +668,7 @@ def test_the_keyboard_has_the_last_word_over_the_folder(
         encoding="utf-8",
     )
     access(folder, 'profile = "open"\nargs = ["--from-folder"]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     run("agent", "P0001", "--path", archive, "--", "--from-keyboard")
     assert launches[0]["argv"][1:] == ["--from-folder", "--from-keyboard"]
 
@@ -519,6 +679,73 @@ def test_a_path_selector_works_as_the_help_promises(
     """The option says 'prefix or path'; a path used to exit 2."""
     run("agent", str(folder), "--path", archive)
     assert launches[0]["cwd"] == folder
+
+
+def test_a_path_selector_keeps_the_on_disk_case(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """macOS returns the TYPED case from resolve(), so `P0001 ALPHA` was its own folder.
+
+    Nothing keyed on a string agreed with it: the approvals store is keyed by
+    absolute path, so deleting the config of an approved folder read as
+    `absent` -- a blank slate -- and launched, and every placeholder saw the
+    typo. Both symptoms of one cause, so the folder is spelled as the disk
+    spells it.
+    """
+    typed = folder.with_name(folder.name.upper())
+    if not typed.exists():
+        pytest.skip("case-sensitive filesystem")
+    planned = plan("agent", str(typed), "--path", archive)
+    assert Path(planned["folder"]).name == folder.name
+    access(folder, 'profile = "plain"\n')
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
+    (folder / ".access.toml").unlink()
+    result = run("agent", str(typed), "--path", archive)
+    assert result.exit_code == 2
+    assert "gone or unreadable" in result.output
+    assert launches == []
+
+
+def test_a_linked_sibling_does_not_take_over_the_folders_identity(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `cp --link` sibling is a symlink; the on-disk name match must not follow it.
+
+    Directory order put P0002 before P0001, so entry.stat() followed the link
+    and chose P0002's name and path for P0001's folder.
+    """
+    run("cp", "P0001", "Project", "--link", "--path", archive)
+    monkeypatch.chdir(folder)
+    payload = plan("agent", "--path", archive)
+    assert Path(payload["folder"]) == folder
+
+
+def test_a_planted_directory_does_not_take_over_a_prefix_selector(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    launches: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A directory named like a prefix in the cwd used to win over the archive folder.
+
+    Standing in P0002 Beta, `g agent P1` launched P0002 because `P1/` exists
+    there, and `--with P2` was refused as a relative path for the same reason.
+    """
+    run("create", "P", "Beta", "--path", archive)
+    beta = archive / "Project" / "P0002 Beta"
+    (beta / "P1").mkdir()
+    (beta / "P2").mkdir()
+    monkeypatch.chdir(beta)
+
+    run("agent", "P1", "--path", archive)
+    assert launches[0]["cwd"] == folder
+
+    payload = plan("agent", "P0001", "--profile", "sharing", "--with", "P2", "--path", archive)
+    assert payload["shares"] == [str(beta.absolute())]
 
 
 def test_a_missed_selector_reports_once(archive: Path, user_config: Path) -> None:
@@ -640,7 +867,7 @@ def test_a_deleted_approved_config_is_refused(
     approved for it, with no prompt.
     """
     access(folder, 'profile = "sharing"\n')
-    assert run("agent", "P0001", "--approve", "--path", archive).exit_code == 0
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
     (folder / ".access.toml").unlink()
 
     result = run("agent", "P0001", "--path", archive)
@@ -654,9 +881,75 @@ def test_an_approved_config_made_unreadable_is_refused(
 ) -> None:
     """Bytes that do not decode are `corrupt`, not `absent`."""
     access(folder, 'profile = "sharing"\n')
-    assert run("agent", "P0001", "--approve", "--path", archive).exit_code == 0
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
     (folder / ".access.toml").write_bytes(b'profile = "\xff\xfe"\n')
     assert run("agent", "P0001", "--path", archive).exit_code == 2
+    assert launches == []
+
+
+@pytest.mark.parametrize(
+    ("operation", "args"),
+    [
+        ("rename", ("P0001", "Renamed")),
+        ("mv", ("P0001", "Archive")),
+        ("oldify", ("P0001", "--date", "2026-01-01")),
+    ],
+)
+def test_moving_a_revoked_folder_keeps_it_revoked(
+    archive: Path,
+    folder: Path,
+    user_config: Path,
+    launches: list[dict[str, Any]],
+    operation: str,
+    args: tuple[str, ...],
+) -> None:
+    """The store is keyed by absolute path, so the record used to stay behind.
+
+    A folder whose `.access.toml` was deleted is `revoked` -- a refusal. A
+    move left the record under the old path, so the next launch read `absent`
+    and started on the default profile without asking.
+    """
+    access(folder, 'profile = "plain"\n')
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
+    (folder / ".access.toml").unlink()
+    assert run(operation, *args, "--path", archive).exit_code == 0
+
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 2
+    assert "gone or unreadable" in result.output
+    assert launches == []
+
+
+def test_a_dry_run_does_not_move_a_revoked_folders_approval(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """A dry run writes nothing -- including the approval store."""
+    access(folder, 'profile = "plain"\n')
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
+    (folder / ".access.toml").unlink()
+
+    assert run("mv", "P0001", "Archive", "--dry-run", "--path", archive).exit_code == 0
+    assert [item["folder"] for item in records("--path", archive)] == [str(folder.resolve())]
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 2
+    assert "gone or unreadable" in result.output
+    assert launches == []
+
+
+def test_a_copy_does_not_inherit_the_folders_approval(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """A copy is a new thing with no approval of its own."""
+    access(folder, 'profile = "plain"\n')
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
+    (folder / ".access.toml").unlink()
+
+    assert run("cp", "P0001", "Archive", "--path", archive).exit_code == 0
+    assert [item["folder"] for item in records("--path", archive)] == [str(folder.resolve())]
+    assert plan("agent", "A0001", "--path", archive)["approval"] == "absent"
+    result = run("agent", "P0001", "--path", archive)
+    assert result.exit_code == 2
+    assert "gone or unreadable" in result.output
     assert launches == []
 
 
@@ -675,7 +968,7 @@ def test_approve_never_writes_without_showing(
 def test_approve_refuses_a_foreign_config(archive: Path, folder: Path, user_config: Path) -> None:
     """Recording a file that is not ours would copy a stranger's contents into the store."""
     access(folder, '[server]\nhost = "example.com"\n')
-    assert run("agent", "P0001", "--approve", "--path", archive).exit_code == 2
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 2
 
 
 def test_the_approved_contents_are_shown_before_recording(
@@ -683,14 +976,14 @@ def test_the_approved_contents_are_shown_before_recording(
 ) -> None:
     """Deleting _print_config from the approve path used to change nothing."""
     access(folder, 'profile = "plain"\nshare = ["P0002"]\n')
-    out = run("agent", "P0001", "--approve", "--path", archive).output
+    out = run("agent", "P0001", "--approve", "--path", archive, input="y\n").output
     assert 'share = ["P0002"]' in out
 
 
 def test_a_stale_refusal_names_what_changed(archive: Path, folder: Path, user_config: Path) -> None:
     """The old assertion was the word "changed", which a diff-free message also passes."""
     access(folder, 'profile = "plain"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     access(folder, 'profile = "sharing"\n')
     out = run("agent", "P0001", "--path", archive).output
     assert '-profile = "plain"' in out
@@ -704,7 +997,7 @@ def test_writable_shares_are_resolved_too(
     run("create", "P", "Beta", "--path", archive)
     beta = archive / "Project" / "P0002 Beta"
     access(folder, 'profile = "sharing"\nshare_rw = ["P0002"]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     run("agent", "P0001", "--path", archive)
     assert str(beta.absolute()) in launches[0]["argv"]
 
@@ -824,7 +1117,7 @@ def records(*args: object) -> Any:
 def test_approvals_lists_what_agent_approve_wrote(archive: Path, folder: Path, user_config: Path) -> None:
     assert records("--path", archive) == []
     access(folder, 'profile = "plain"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
 
     listed = records("--path", archive)
     assert [item["folder"] for item in listed] == [str(folder.resolve())]
@@ -836,7 +1129,7 @@ def test_approvals_lists_what_agent_approve_wrote(archive: Path, folder: Path, u
 def test_a_deleted_folder_is_gone_and_prunable(archive: Path, folder: Path, user_config: Path) -> None:
     """`gone` is the only prunable status, so it is the one worth pinning."""
     access(folder, 'profile = "plain"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     shutil.rmtree(folder)
 
     listed = records("--path", archive)
@@ -851,7 +1144,7 @@ def test_a_deleted_config_is_revoked_and_is_not_prunable(
     slate. Pruning it would make deleting the file the one edit needing no
     approval."""
     access(folder, 'profile = "plain"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     (folder / ".access.toml").unlink()
 
     listed = records("--path", archive)
@@ -867,8 +1160,8 @@ def test_prune_drops_only_the_gone_record(archive: Path, folder: Path, user_conf
     beta = archive / "Project" / "P0002 Beta"
     for place in (folder, beta):
         access(place, 'profile = "plain"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
-    run("agent", "P0002", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
+    run("agent", "P0002", "--approve", "--path", archive, input="y\n")
     shutil.rmtree(beta)
 
     dropped = records("--prune", "--path", archive)
@@ -878,7 +1171,7 @@ def test_prune_drops_only_the_gone_record(archive: Path, folder: Path, user_conf
 
 def test_prune_dry_run_writes_nothing(archive: Path, folder: Path, user_config: Path) -> None:
     access(folder, 'profile = "plain"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     shutil.rmtree(folder)
 
     dropped = records("--prune", "--dry-run", "--path", archive)
@@ -892,7 +1185,7 @@ def test_prune_refuses_an_empty_root(archive: Path, folder: Path, user_config: P
     whose every folder was deleted. On Linux it even leaves the mountpoint
     behind as an empty directory, so `is_dir()` alone waves it through."""
     access(folder, 'profile = "plain"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
 
     empty = archive.parent / "unmounted"
     empty.mkdir()
@@ -905,7 +1198,7 @@ def test_forget_drops_one_record_whatever_its_status(archive: Path, folder: Path
     """The way out of `revoked`: yes, I deleted that config on purpose.
     Nothing else offers one, since prune will not touch it."""
     access(folder, 'profile = "plain"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     (folder / ".access.toml").unlink()
     assert records("--path", archive)[0]["status"] == "revoked"
 
@@ -923,7 +1216,7 @@ def test_forget_is_quiet_about_a_folder_it_has_no_record_for(archive: Path, user
 
 def test_forget_dry_run_keeps_the_record(archive: Path, folder: Path, user_config: Path) -> None:
     access(folder, 'profile = "plain"\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
 
     payload = records("--forget", folder, "--dry-run", "--path", archive)
     assert payload["forgotten"] is False and payload["dry_run"] is True
@@ -986,7 +1279,7 @@ def test_a_relative_share_in_a_folders_own_config_is_refused(
 ) -> None:
     """Approving it once must not buy a different grant on every launch."""
     access(folder, 'profile = "sharing"\nshare = ["."]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     result = run("agent", "P0001", "--json", "--path", archive)
     assert result.exit_code == 2
     assert "depending on where the command was run" in result.output
@@ -998,6 +1291,62 @@ def test_a_real_folder_is_still_shareable_by_path(archive: Path, folder: Path, u
     beta = archive / "Project" / "P0002 Beta"
     payload = plan("agent", "P0001", "--profile", "sharing", "--with", str(beta), "--path", archive)
     assert payload["shares"] == [str(beta.resolve())]
+
+
+def test_a_share_path_typed_in_another_case_uses_the_on_disk_name(
+    archive: Path, folder: Path, user_config: Path
+) -> None:
+    """On APFS the typed spelling exists; the share must carry the real one."""
+    run("create", "P", "Beta", "--path", archive)
+    beta = archive / "Project" / "P0002 Beta"
+    typed = beta.with_name(beta.name.upper())
+    if not typed.exists():
+        pytest.skip("case-sensitive filesystem")
+    payload = plan("agent", "P0001", "--profile", "sharing", "--with", str(typed), "--path", archive)
+    assert payload["shares"] == [str(beta.absolute())]
+
+
+def test_a_share_inside_a_folder_is_refused(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """A share of `data -> ../P0002 Beta` resolved to P0002 and approved as one.
+
+    Repointing `data` at P0003 Secret left the text unchanged, so the approval
+    still read `ok` and the agent got P0003 read-write without anyone agreeing
+    to it. Two components, judged without following the link.
+    """
+    run("create", "P", "Beta", "--path", archive)
+    run("create", "P", "Secret", "--path", archive)
+    link = folder / "data"
+    link.symlink_to("../P0002 Beta")
+    access(folder, f'profile = "sharing"\nshare_rw = ["{link}"]\n')
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
+    link.unlink()
+    link.symlink_to("../P0003 Secret")
+    result = run("agent", "P0001", "--json", "--path", archive)
+    assert result.exit_code == 2
+    assert "not a folder in it" in result.output
+    assert launches == []
+
+
+def test_a_share_behind_a_symlinked_ancestor_is_refused(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """`P0001 Alpha/vendor -> <archive root>` made a share of P0002 read as a folder.
+
+    parts_below matches by inode and stat follows symlinks, so the text named
+    something three components inside P0001 while the inode walk landed on the
+    archive root: `share_rw` reached the agent's argv as a folder nobody named,
+    and the approval covered text the rule above calls a refusal.
+    """
+    run("create", "P", "Beta", "--path", archive)
+    (folder / "vendor").symlink_to(archive.resolve())
+    access(folder, f'profile = "sharing"\nshare_rw = ["{folder}/vendor/Project/P0002 Beta"]\n')
+    assert run("agent", "P0001", "--approve", "--path", archive, input="y\n").exit_code == 0
+    result = run("agent", "P0001", "--json", "--path", archive)
+    assert result.exit_code == 2
+    assert "not a folder in it" in result.output
+    assert launches == []
 
 
 # ---------------------------------------------------------------------------
@@ -1013,7 +1362,7 @@ def test_a_real_folder_is_still_shareable_by_path(archive: Path, folder: Path, u
 
 def test_a_port_inside_the_block_reaches_argv(archive: Path, folder: Path, user_config: Path) -> None:
     access(folder, 'profile = "ported"\nports = [18000, 18001]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     payload = plan("agent", "P0001", "--path", archive)
 
     assert payload["ports"] == [18000, 18001]
@@ -1024,7 +1373,7 @@ def test_a_port_outside_the_block_is_refused(archive: Path, folder: Path, user_c
     # 60217 is the shape of the real risk: a port an unsandboxed agent is
     # listening on, named by a file the sandboxed agent can write.
     access(folder, 'profile = "ported"\nports = [18000, 60217]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     result = run("agent", "P0001", "--json", "--path", archive)
 
     assert result.exit_code == 2
@@ -1037,7 +1386,7 @@ def test_a_port_outside_the_block_is_refused(archive: Path, folder: Path, user_c
 def test_ports_need_the_profile_to_allow_them(archive: Path, folder: Path, user_config: Path) -> None:
     """Default-closed: a profile that says nothing allows no folder ports."""
     access(folder, 'profile = "sharing"\nports = [18000]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     result = run("agent", "P0001", "--json", "--path", archive)
 
     assert result.exit_code == 2
@@ -1047,12 +1396,33 @@ def test_ports_need_the_profile_to_allow_them(archive: Path, folder: Path, user_
 def test_changing_the_ports_needs_a_fresh_approval(archive: Path, folder: Path, user_config: Path) -> None:
     """Ports are a grant, so they travel with the rest of the approval gate."""
     access(folder, 'profile = "ported"\nports = [18000]\n')
-    run("agent", "P0001", "--approve", "--path", archive)
+    run("agent", "P0001", "--approve", "--path", archive, input="y\n")
     access(folder, 'profile = "ported"\nports = [18000, 18001]\n')
     result = run("agent", "P0001", "--json", "--path", archive)
 
     assert result.exit_code != 0
     assert "approv" in result.output.lower()
+
+
+def test_a_share_behind_a_symlinked_ancestor_is_refused_whatever_the_case(
+    archive: Path, folder: Path, user_config: Path, launches: list[dict[str, Any]]
+) -> None:
+    """The ancestor test compared the category by string, and APFS folds case.
+
+    `parts_below` handed back the canonical `Project` from below `vendor`, so
+    only the lowercase `project` typed at the top of the path was ever
+    different from a folder name, and the textual test never looked at it.
+    Judged by inode, the ancestor is P0001 whichever way it is spelled.
+    """
+    if not (archive / "project").is_dir():
+        pytest.skip("needs a case-insensitive filesystem")
+    run("create", "P", "Beta", "--path", archive)
+    (folder / "vendor").symlink_to(archive.resolve())
+    spelled = archive / "project" / folder.name / "vendor" / "Project" / "P0002 Beta"
+    result = run("agent", "P0001", "--profile", "sharing", "--with", str(spelled), "--path", archive)
+    assert result.exit_code == 2
+    assert "not a folder in it" in result.output
+    assert launches == []
 
 
 # ---------------------------------------------------------------------------

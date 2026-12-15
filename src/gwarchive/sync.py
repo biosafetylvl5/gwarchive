@@ -1,9 +1,9 @@
 """Transfer policy: staging, scratch space, retention defaults, target resolution.
 
-ensure_scratch_space sizes the need as payload bytes PLUS 512 per member,
+ensure_scratch_space sizes the need as payload bytes PLUS 512 per file,
 because tar headers dominate a tree of tiny files: 100,000 empty files measured
 as need=0, so the guard passed with one byte free and the write then died on
-ENOSPC.
+ENOSPC. Callers count files only, so directory headers go unreserved.
 
 offload writes its tombstone BEFORE deleting local files, so an interrupted
 offload reads as offloaded-with-leftovers rather than a silently emptied
@@ -12,7 +12,9 @@ folder. The ordering is the safety property; it is not incidental.
 
 import contextlib
 import os
+import shlex
 import shutil
+import stat
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -66,7 +68,6 @@ from gwarchive.tarball import (
     archive_versions,
     file_sha256,
     remote_archive_object,
-    select_version,
 )
 from gwarchive.tombstone import (
     _mint,
@@ -160,7 +161,7 @@ def pull_archive(
     src_dir: str,
     folder: Path,
     arch: dict[str, object],
-    spec: str | None,
+    entry: dict[str, object],
     *,
     verb: str,
     gerund: str,
@@ -168,13 +169,16 @@ def pull_archive(
 ) -> str:
     """Fetch one recorded object and unpack it into folder. Returns its name.
 
+    ``entry`` is the version the caller already chose -- the whole batch's
+    versions are picked before any fetch starts -- and ``arch`` is only here
+    for the list of siblings an older copy can be suggested from.
+
     The checksum is verified before anything touches the folder, so a corrupt
     or truncated object leaves an offloaded folder as a clean tombstone rather
     than half-overwritten -- and the remote copy is still there to retry, or to
     fall back from with --version 2.
     """
     versions = archive_versions(arch)
-    entry = select_version(arch, spec)
     name = _mstr(entry, "name")
     # The copy behind this one, if --keep left one, is what a bad object falls
     # back to. Only worth suggesting when it actually exists.
@@ -208,25 +212,23 @@ def pull_archive(
                         else f"rclone lsl {remote_root_of(target)}   # this is the only recorded copy"
                     ),
                 )
-        written = tarball.extract_archive(staged, folder, codec)
+        accounted = tarball.extract_archive(staged, folder, codec, remote_target=target)
 
     expected = _mint(entry, "member_count")
-    if expected is not None and written != expected:
-        warn(f"{folder.name}: extracted {written} member(s) but {name} records {expected}")
+    if expected is not None and accounted != expected:
+        if accounted < expected:
+            # An object with no recorded sha256 was extracted unverified, and
+            # a cut at a block boundary is still a valid stream. Warning here
+            # let the caller clear offloaded over members that never arrived.
+            raise die(
+                f"{name} restored {accounted} member(s) but records {expected}: it is incomplete.",
+                fix=(
+                    f"rclone lsl {remote_root_of(target)}"
+                    "   # the remote object is incomplete; no local file was removed"
+                ),
+            )
+        warn(f"{folder.name}: extracted {accounted} member(s) but {name} records {expected}")
     return name
-
-
-def determine_folder_category(folder: Path, base_path: Path) -> str:
-    try:
-        rel_parts = folder.relative_to(base_path).parts
-        if rel_parts and rel_parts[0] in CATEGORY_NAMES:
-            return rel_parts[0]
-    except ValueError:
-        pass
-    pfx = folder_prefix(folder.name)
-    if pfx and pfx[0] in CATEGORIES:
-        return CATEGORIES[pfx[0]]
-    return "Archive"
 
 
 def resolve_sync_targets(selector: str, base_path: Path, command: str = "push") -> list[tuple[str, Path]]:
@@ -236,12 +238,15 @@ def resolve_sync_targets(selector: str, base_path: Path, command: str = "push") 
         cat_name = CATEGORIES[letter]
         cat_dir = base_path / cat_name
         if not cat_dir.exists():
-            raise die(f"No {cat_name} directory at {base_path}", fix=f"{program()} init --path {base_path}")
+            raise die(
+                f"No {cat_name} directory at {base_path}",
+                fix=f"{program()} init --path {shlex.quote(str(base_path))}",
+            )
         targets = iter_archive_folders(base_path, cat_name)
         if not targets:
             raise die(
                 f"No folders found in category {cat_name}",
-                fix=f'{program()} create {letter} "Name" --path {base_path}',
+                fix=f'{program()} create {letter} "Name" --path {shlex.quote(str(base_path))}',
             )
         return targets
 
@@ -262,11 +267,12 @@ def resolve_sync_targets(selector: str, base_path: Path, command: str = "push") 
         parent = sub_match.group(1) if sub_match else selector
         raise die(
             f"Sync works on top-level archive folders only; {source_path.name} is not one.",
-            fix=f"{program()} {command} {parent}",
+            fix=f"{program()} {command} {shlex.quote(parent)}",
         )
 
-    cat_name = determine_folder_category(source_path, base_path)
-    return [(cat_name, source_path)]
+    # parts comes from the resolved path, so return that folder too: the
+    # unresolved one is "." (or a symlink) and its name carries no prefix.
+    return [(parts[0], base_path / parts[0] / parts[1])]
 
 
 def carry_remotes(prev: Sequence[str], folder: Path, base_path: Path) -> list[str]:
@@ -290,7 +296,7 @@ def offload_summary(
     base_path: Path,
     codec: str = "",
     *,
-    scratch: int | None = None,
+    scratch: int,
     git_lines: Sequence[str] = (),
 ) -> Text:
     """What is about to be deleted locally, and how much disk that returns.
@@ -321,8 +327,6 @@ def offload_summary(
         summary.append(f"\n{'packs':<{LABEL_WIDTH}}", style=STYLES["label"])
         summary.append(f"one {codec} object per folder")
         summary.append(f"\n{'needs':<{LABEL_WIDTH}}", style=STYLES["label"])
-        if scratch is None:
-            scratch = max((size for _, _, size, _ in measured), default=0)
         summary.append(f"{decimal(scratch)} of scratch in $TMPDIR")
     summary.append(f"\n{'to':<{LABEL_WIDTH}}", style=STYLES["label"])
     summary.append(", ".join(remotes))
@@ -330,6 +334,29 @@ def offload_summary(
         summary.append(f"\n{'git' if i == 0 else '':<{LABEL_WIDTH}}", style=STYLES["label"])
         summary.append(line)
     return summary
+
+
+def _recorded_source(value: str, folder_name: str, command: str) -> str:
+    """Accept a tombstone-recorded mirror path, refusing any other directory.
+
+    The tombstone lives inside the folder, so anything able to write there can
+    point a recorded remote at a home directory or another project's mirror
+    and have restore copy it in. Only the shape push writes is accepted.
+    """
+    parts = value.rstrip("/").split("/")
+    # A bare-root remote records `nas:Project/P0001 Alpha`: the colon prefix
+    # sits on the category component, not in a path component of its own.
+    parent = parts[-2].rpartition(":")[2] if len(parts) >= 2 else ""
+    last = parts[-1] if parts else ""
+    prefix = folder_prefix(folder_name)
+    carries_prefix = last == folder_name if prefix is None else folder_prefix(last) == prefix
+    if parent not in CATEGORY_NAMES or not carries_prefix:
+        raise die(
+            f"{TOMBSTONE_NAME} records a remote that is not this folder's mirror path: {value!r}",
+            code=2,
+            fix=f"{program()} {command} {shlex.quote(prefix or folder_name)} --remote nas:archive",
+        )
+    return value
 
 
 def resolve_fetch_source(
@@ -356,11 +383,11 @@ def resolve_fetch_source(
     if version_remotes:
         usable = [r for r in version_remotes if is_remote_target(r)]
         if usable:
-            return usable[-1]
+            return _recorded_source(usable[-1], folder_name, command)
     if prev_remotes:
         usable = [r for r in prev_remotes if is_remote_target(r)]
         if usable:
-            return usable[-1]
+            return _recorded_source(usable[-1], folder_name, command)
         return validate_remote_target(str(prev_remotes[0]), f"recorded in {TOMBSTONE_NAME}", command)
     return remote_folder_target(get_remotes(None, command)[0], category, folder_name)
 
@@ -387,8 +414,19 @@ def require_tombstone(folder: Path, base_path: Path) -> dict[str, object]:
     return data or {}
 
 
+# A directory in a manifest: only its presence matters -- the delete step
+# removes it once empty -- and -1 can never be a file's size.
+_DIR_ENTRY: tuple[int, int] = (-1, -1)
+
+
 def snapshot_manifest(folder: Path) -> dict[str, tuple[int, int]]:
-    """relative path -> (size, mtime_ns) for every non-reserved file, via lstat.
+    """relative path -> (size, mtime_ns) for every non-reserved entry, via lstat.
+
+    Only regular files and real directories are recorded: rclone skips a
+    symlink or special file, so deleting one would remove what never travelled.
+    Directories the snapshot saw are recorded too, as ``_DIR_ENTRY``: the
+    delete step removes a directory only when it was here, because one made
+    during the transfer was never uploaded.
 
     Taken before packing or copying, which can take a while, so a file created
     or changed during the transfer is never deleted sight-unseen afterwards --
@@ -398,6 +436,14 @@ def snapshot_manifest(folder: Path) -> dict[str, tuple[int, int]]:
     for root, dirs, files in os.walk(folder, followlinks=False):
         root_path = Path(root)
         dirs[:] = [d for d in dirs if not _reserved_path(root_path / d, folder)]
+        for name in dirs:
+            path = root_path / name
+            try:
+                st = path.lstat()
+            except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                manifest[str(path.relative_to(folder))] = _DIR_ENTRY
         for name in files:
             path = root_path / name
             if _reserved_path(path, folder):
@@ -406,20 +452,30 @@ def snapshot_manifest(folder: Path) -> dict[str, tuple[int, int]]:
                 st = path.lstat()
             except OSError:
                 continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
             manifest[str(path.relative_to(folder))] = (st.st_size, st.st_mtime_ns)
     return manifest
 
 
-def delete_archived_contents(folder: Path, manifest: dict[str, tuple[int, int]]) -> list[str]:
+def delete_archived_contents(
+    folder: Path, manifest: dict[str, tuple[int, int]]
+) -> tuple[list[str], list[str]]:
     """Delete what the manifest says was captured and is still unchanged.
 
     Bottom-up and never ``rmtree``: a reserved path is skipped at ANY depth
     (the same rule ``create_archive`` prunes by), a changed or new file is
-    left behind and reported rather than guessed about, and a directory is
-    removed only once ``rmdir`` proves it is actually empty -- which it is not
-    when something reserved or kept still lives under it.
+    left behind and reported rather than guessed about, and a directory the
+    snapshot saw is removed only once ``rmdir`` proves it is actually empty --
+    which it is not when something reserved or kept still lives under it, and
+    a directory made after the snapshot was never uploaded so it stays.
+
+    Returns ``(changed, undeleted)``. They are different problems and used to
+    be one message: the first was never uploaded, the second was uploaded and
+    only the local copy could not go.
     """
-    kept: list[str] = []
+    changed: list[str] = []
+    undeleted: list[str] = []
     for root, dirs, files in os.walk(folder, topdown=False, followlinks=False):
         root_path = Path(root)
         for name in files:
@@ -431,17 +487,27 @@ def delete_archived_contents(folder: Path, manifest: dict[str, tuple[int, int]])
                 st = path.lstat()
             except OSError:
                 continue
-            if manifest.get(rel) == (st.st_size, st.st_mtime_ns):
+            if manifest.get(rel) != (st.st_size, st.st_mtime_ns):
+                changed.append(rel)
+                continue
+            try:
                 path.unlink()
-            else:
-                kept.append(rel)
+            except FileNotFoundError:
+                pass  # gone already: another process removed it mid-delete
+            except OSError:
+                # Read-only parent, a busy mount, a filesystem that refuses deletes:
+                # the tombstone already says offloaded, so report it as what
+                # stayed local rather than undoing the rest of the batch.
+                undeleted.append(rel)
         for name in dirs:
             path = root_path / name
             if _reserved_path(path, folder) or path.is_symlink():
                 continue
+            if manifest.get(str(path.relative_to(folder))) != _DIR_ENTRY:
+                continue  # made after the snapshot: the upload never carried it
             with contextlib.suppress(OSError):
                 path.rmdir()  # not empty: something reserved or kept still lives under it
-    return kept
+    return changed, undeleted
 
 
 def overwrite_summary(entries: Sequence[tuple[Path, int]], base_path: Path) -> Text:
@@ -602,7 +668,7 @@ def git_repo_lines(run: GitRun | None, folder: Path, *, retry: str, dry_run: boo
             if not as_json:
                 detail(f"{label}: skipped -- {repo.skipped}")
                 if gitrepo.git_bool(repo.first("gwarchive.git.skip")):
-                    detail(f'  undo: git -C "{repo.path}" config --unset gwarchive.git.skip')
+                    detail(f"  undo: git -C {shlex.quote(str(repo.path))} config --unset gwarchive.git.skip")
             continue
         if repo.error:
             warn(f"{label}: {repo.error}")

@@ -214,3 +214,14 @@ def test_the_override_cannot_break_the_line_it_lands_in(monkeypatch: pytest.Monk
 
     monkeypatch.setenv("GWARCHIVE_PROGRAM", "[bold]g[/bold]")
     assert program() == "[bold]g[/bold]"  # inert in Text(), kept verbatim
+
+
+def test_shell_init_bakes_an_absolute_base_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`--path gw` was baked in as typed, so the emitted functions pointed at
+    whatever `gw` sat under the shell's cwd rather than the archive named when
+    shell-init ran. `~` was never expanded either.
+    """
+    monkeypatch.chdir(tmp_path)
+    out = run("shell-init", "--path", "gw").stdout
+    assert f"--path {shlex.quote(str(Path.cwd() / 'gw'))}" in out
+    assert "--path gw" not in out

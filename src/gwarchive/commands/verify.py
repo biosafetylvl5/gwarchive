@@ -13,6 +13,7 @@ render_ and write_verify_report each derive their own counts, so they cannot
 disagree."""
 
 import os
+import shlex
 import shutil
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -53,6 +54,8 @@ from gwarchive.output import (
     note,
     ok,
     plural,
+    program,
+    refuse_unanswerable_prompt,
     warn,
 )
 from gwarchive.paths import (
@@ -60,6 +63,7 @@ from gwarchive.paths import (
     display,
     ensure_directory,
     iter_archive_folders,
+    same_entry,
 )
 from gwarchive.tarball import (
     ARCHIVE_FORMATS,
@@ -165,22 +169,6 @@ def collect_structure_issues(base_path: Path) -> Iterator[Issue]:
             )
 
 
-def _same_entry(a: Path, b: Path) -> bool:
-    """True when ``a`` and ``b`` name the same directory, by inode.
-
-    Not a casefold comparison: on a case-sensitive filesystem ``project`` and
-    ``Project`` really are two different directories and must stay two
-    findings. On a case-insensitive one, a category or BACKUP renamed in
-    place (only its casing changed, same inode) resolves ``b`` right back to
-    ``a`` through the filesystem's own case-insensitive lookup -- no casefold
-    needed, and nothing to get wrong by duplicating that logic here.
-    """
-    try:
-        return os.path.samefile(a, b)
-    except OSError:
-        return False
-
-
 def collect_root_issues(base_path: Path) -> Iterator[Issue]:
     """Unrecognized entries at the archive root; the path rides on ``target``.
 
@@ -209,7 +197,7 @@ def collect_root_issues(base_path: Path) -> Iterator[Issue]:
             continue  # a broken symlink or a FIFO: skipped before, skipped now
         if item.name in (allowed_dirs if is_dir else allowed_files):
             continue
-        if is_dir and any(_same_entry(item, allowed) for allowed in allowed_paths):
+        if is_dir and any(same_entry(item, allowed) for allowed in allowed_paths):
             continue
         yield Issue(
             "Root contents",
@@ -390,7 +378,7 @@ def collect_git_issues(base_path: Path) -> Iterator[Issue]:
                     "Git server",
                     f"{shown}'s repository has the stored name {stored}, from another folder's prefix "
                     "(copied by cp?)",
-                    fix_hint=f'git -C "{folder}" config --unset gwarchive.git.repo',
+                    fix_hint=f"git -C {shlex.quote(str(folder))} config --unset gwarchive.git.repo",
                 )
         _, data = read_tombstone_state(folder)
         record = (data or {}).get("git")
@@ -433,6 +421,14 @@ def verify(
     --fix only creates missing category directories. Relocating unrecognized
     files is a separate, confirmed opt-in via --quarantine.
     """
+
+    # Refused before anything is collected or moved, and whether or not a
+    # stray turns up: a cron run that only refused when one did would work
+    # until the night it mattered. A dry run never prompts, so it is exempt.
+    if quarantine and as_json and not yes and not dry_run:
+        raise refuse_unanswerable_prompt(
+            "--quarantine asks before moving entries", f"{program()} verify --quarantine"
+        )
 
     issues: list[Issue] = [
         *collect_structure_issues(base_path),
@@ -506,7 +502,7 @@ def verify(
     if report:
         write_verify_report(report, base_path, issues)
         if not as_json:
-            # Stdout is carrying a JSON document; a receipt would break it.
+            # Under --json, stdout is the JSON document; a receipt would break it.
             note(f"Report saved to {report}")
 
     if errors:

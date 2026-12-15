@@ -165,6 +165,20 @@ def test_quarantine_moves_only_with_consent(archive: Path, stray: None) -> None:
     assert accepted.exit_code == 0
 
 
+def test_quarantine_json_without_yes_refuses_instead_of_prompting(archive: Path, stray: None) -> None:
+    """--json owns stdout, so it cannot answer the --quarantine prompt.
+
+    The prompt went to stderr and the parser got an empty stdout, after the
+    run had already scanned everything. Refused up front, and nothing moved.
+    """
+    result = run("verify", "--quarantine", "--json", "--path", archive)
+    assert result.exit_code == 2
+    assert "cannot answer" in result.stderr
+    assert result.stdout == ""
+    assert (archive / "stray.txt").is_file()
+    assert not (archive / "BACKUP").exists()
+
+
 def test_quarantine_is_stamped_not_dated(archive: Path, stray: None) -> None:
     """A date-only destination let two same-day runs collide (REVIEW H3).
 

@@ -18,23 +18,29 @@ The object extension is the codec's own on purpose. Lose the tombstone entirely
 and `zstd -d < x.tar.zst | tar -tvf -` is still a complete recovery path, which
 would not be true if the codec lived only in JSON.
 
-This is a SEAM module (with `clock` and `external`): the suite patches
+This is a SEAM module (with `clock`, `external` and `forge`): the suite patches
 pick_codec and create_archive, so callers import the MODULE and write
 tarball.pick_codec().
 """
 
+# cspell:ignore EEXIST EISDIR ENOTDIR
 import contextlib
+import errno
 import hashlib
 import os
+import shlex
 import shutil
+import stat
 import subprocess
 import tarfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
+import typer
+
 from gwarchive import external
-from gwarchive.external import rclone_tail
+from gwarchive.external import tail
 from gwarchive.naming import TOMBSTONE_NAME, _reserved_member
 from gwarchive.output import die, program, warn
 from gwarchive.tombstone import _mstr, get_recorded_remotes
@@ -232,7 +238,7 @@ def create_archive(folder: Path, out: Path, codec: str) -> tuple[int, int]:
         except OSError as exc:
             raise die(
                 f"Could not pack {folder.name}: {exc.strerror or exc}",
-                fix=f'chmod -R +r "{folder}"   # then retry; nothing has been deleted',
+                fix=f"chmod -R +r {shlex.quote(str(folder))}   # then retry; nothing has been deleted",
             ) from exc
 
     with _tar_stream(out, codec, write=True) as archive:
@@ -281,9 +287,17 @@ def verify_archive(path: Path, codec: str, expected_members: int) -> None:
     and skips the pass.
     """
     found = 0
-    with _tar_stream(path, codec, write=False) as archive:
-        for _ in archive:
-            found += 1
+    try:
+        with _tar_stream(path, codec, write=False) as archive:
+            for _ in archive:
+                found += 1
+    except (tarfile.TarError, EOFError) as exc:
+        # A cut stream is tarfile's ReadError; gzip's own truncation signal is
+        # EOFError. Neither is an OSError, so both escaped as a traceback.
+        raise die(
+            f"{path.name} is truncated or corrupt: {exc}",
+            fix="Retry the offload -- nothing local has been deleted.",
+        ) from exc
     if found != expected_members:
         raise die(
             f"{path.name} holds {found} member(s), expected {expected_members}.",
@@ -291,8 +305,13 @@ def verify_archive(path: Path, codec: str, expected_members: int) -> None:
         )
 
 
-def _vet_member(info: tarfile.TarInfo, folder: Path) -> bool:
-    """True when a member is safe to write under ``folder``.
+def _vet_member(info: tarfile.TarInfo, folder: Path) -> str | None:
+    """None when a member is safe to write under ``folder``, else why not.
+
+    ``"member"`` is a refusal caused by the member itself -- an absolute path,
+    ``..``, a reserved name, or something other than a plain file or
+    directory. ``"local"`` is a safe-looking member whose path escapes only
+    because a local symlink points out of the folder.
 
     Run on every member on every Python, not just where ``filter="data"`` is
     missing. ``tarfile``'s own filter landed in 3.12 and was backported to
@@ -306,42 +325,334 @@ def _vet_member(info: tarfile.TarInfo, folder: Path) -> bool:
     """
     name = info.name
     if not name or name.startswith("/"):
-        return False
+        return "member"
     if not (info.isfile() or info.isdir()):
-        return False
+        return "member"
     parts = name.split("/")
     if any(part == ".." for part in parts):
-        return False
+        return "member"
     if any(_reserved_member(part) for part in parts):
-        return False
+        return "member"
     root = folder.resolve()
     dest = (root / name).resolve()
-    return dest == root or root in dest.parents
+    if dest == root or root in dest.parents:
+        return None
+    return "local"
 
 
-def extract_archive(path: Path, folder: Path, codec: str) -> int:
-    """Unpack ``path`` into ``folder``. Returns the number of members written.
+# Spelled through getattr: neither flag exists on Windows, and a missing one is
+# an AttributeError at IMPORT of a module every command loads (see agentconf).
+_DIR_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+# shortcut: Windows has no dir_fd, so there members are written by path through
+# tarfile's data filter, which keeps the vet-then-write race the fd walk closes
+# (planting a symlink there needs privileges). Port the walk if agents run there.
+_FD_WALK = os.open in os.supports_dir_fd and hasattr(os, "O_DIRECTORY")
+
+
+def _member_parts(name: str) -> list[str]:
+    return [part for part in name.split("/") if part not in ("", ".")]
+
+
+@contextmanager
+def _parent_dir(root_fd: int, parts: Sequence[str]) -> Iterator[int]:
+    """Open each parent component below root_fd without following symlinks,
+    creating missing directories as needed."""
+    opened: list[int] = []
+    current = root_fd
+    try:
+        for part in parts:
+            try:
+                nxt = os.open(part, _DIR_OPEN_FLAGS, dir_fd=current)
+            except FileNotFoundError:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(part, 0o777, dir_fd=current)
+                nxt = os.open(part, _DIR_OPEN_FLAGS, dir_fd=current)
+            opened.append(nxt)
+            current = nxt
+        yield current
+    finally:
+        for fd in reversed(opened):
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+
+def _clamped_mode(mode: int) -> int:
+    """No high bits, no group/other write, owner rw -- as tarfile's data filter
+    does. Applied here on every Python because extraction no longer calls
+    tarfile.extract."""
+    mode &= 0o755
+    if not mode & 0o100:
+        mode &= ~0o111
+    return mode | 0o600
+
+
+def _unpack_fix(info: tarfile.TarInfo, folder: Path, exc: OSError) -> str:
+    """The hint for an unpack failure: the obstacle, full disk, or permission."""
+    folder_arg = shlex.quote(str(folder))
+    if exc.errno in (errno.EEXIST, errno.EISDIR, errno.ENOTDIR):
+        target = folder / info.name
+        # The thing in the way can be a FILE where a parent directory of the
+        # member belongs, not the member itself.
+        obstacle = next(
+            (
+                p
+                for p in [*reversed(target.parents), target]
+                if p.is_relative_to(folder) and p != folder and os.path.lexists(p) and not p.is_dir()
+            ),
+            target,
+        )
+        aside = shlex.quote(str(obstacle))
+        return (
+            f"mv {aside} {shlex.quote(str(obstacle) + '.local')}"
+            f"   # in the way of the archive's {shlex.quote(info.name)}"
+            " -- move it aside, then retry; the remote copy is untouched"
+        )
+    if exc.errno == errno.ENOSPC:
+        # A full disk leaves a prefix of the member behind and chmod has
+        # nothing to do with it.
+        return f"df -h {folder_arg}   # free space, then retry; the remote copy is untouched"
+    return f"chmod -R u+w {folder_arg}   # then retry; the remote copy is untouched"
+
+
+def _write_dir(info: tarfile.TarInfo, parent_fd: int, leaf: str) -> None:
+    try:
+        st = os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if not stat.S_ISDIR(st.st_mode):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), info.name)
+        dir_fd = os.open(leaf, _DIR_OPEN_FLAGS, dir_fd=parent_fd)
+        try:
+            if info.mtime is not None:
+                os.utime(dir_fd, (info.mtime, info.mtime))
+        finally:
+            os.close(dir_fd)
+        return
+    os.mkdir(leaf, 0o777, dir_fd=parent_fd)
+    dir_fd = os.open(leaf, _DIR_OPEN_FLAGS, dir_fd=parent_fd)
+    try:
+        os.fchmod(dir_fd, _clamped_mode(info.mode))
+        if info.mtime is not None:
+            os.utime(dir_fd, (info.mtime, info.mtime))
+    finally:
+        os.close(dir_fd)
+
+
+def _collision(prior: str, info: tarfile.TarInfo, archive_name: str, remote_target: str | None) -> typer.Exit:
+    return die(
+        f"{archive_name} holds {prior} and {info.name}, which are one file here.",
+        fix=(
+            f"rclone copyto {shlex.quote(remote_target or archive_name)}"
+            f" {shlex.quote(archive_name)}"
+            f" && tar -xf {shlex.quote(archive_name)}"
+            " -C /path/on/a/case-sensitive/volume"
+            "   # fetch the object again and extract onto a case-sensitive"
+            " volume: the archive came from one, so both members are real"
+        ),
+    )
+
+
+def _write_by_path(
+    archive: tarfile.TarFile,
+    info: tarfile.TarInfo,
+    folder: Path,
+    claimed: dict[tuple[int, int], str],
+    *,
+    archive_name: str,
+    remote_target: str | None,
+) -> tuple[int, int] | None:
+    """The member written by path, where there is no dir_fd (Windows)."""
+    target = folder / info.name
+    occupied = os.path.lexists(target) and (target.is_symlink() or not target.is_dir())
+    if info.isdir() and occupied:
+        # tarfile's makedir swallows FileExistsError; _write_dir refuses.
+        raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), info.name)
+    if info.isfile() and occupied:
+        found = target.lstat()
+        prior = claimed.get((found.st_dev, found.st_ino))
+        if prior is not None:
+            raise _collision(prior, info, archive_name, remote_target)
+        # Unlinked first, for the same hard-link reason as _write_file.
+        target.unlink()
+    try:
+        archive.extract(info, path=str(folder), filter="data")
+    except (OSError, tarfile.TarError, EOFError):
+        # A truncated stream leaves a partial file, as in _write_file.
+        if info.isfile():
+            with contextlib.suppress(OSError):
+                target.unlink()
+        raise
+    if not info.isfile():
+        return None
+    found = target.stat()
+    return (found.st_dev, found.st_ino)
+
+
+def _write_file(
+    archive: tarfile.TarFile,
+    info: tarfile.TarInfo,
+    parent_fd: int,
+    leaf: str,
+    claimed: dict[tuple[int, int], str],
+    *,
+    archive_name: str,
+    remote_target: str | None,
+) -> tuple[int, int]:
+    try:
+        st = os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if stat.S_ISDIR(st.st_mode):
+            raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), info.name)
+        prior = claimed.get((st.st_dev, st.st_ino))
+        if prior is not None:
+            raise _collision(prior, info, archive_name, remote_target)
+        # Unlinked, not truncated in place: a hard link would rewrite a file
+        # outside the folder, and a symlink would write through to its target.
+        os.unlink(leaf, dir_fd=parent_fd)
+    mode = _clamped_mode(info.mode)
+    fd = os.open(
+        leaf,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        mode,
+        dir_fd=parent_fd,
+    )
+    try:
+        source = archive.extractfile(info)
+        if source is None:
+            raise tarfile.TarError(f"no data for {info.name}")
+        dst = os.fdopen(fd, "wb", buffering=0, closefd=False)
+        try:
+            tarfile.copyfileobj(source, dst)  # type: ignore[attr-defined]
+        finally:
+            dst.close()
+        os.fchmod(fd, mode)
+        if info.mtime is not None:
+            os.utime(fd, (info.mtime, info.mtime))
+        written = os.fstat(fd)
+    except (OSError, tarfile.TarError, EOFError):
+        with contextlib.suppress(OSError):
+            os.unlink(leaf, dir_fd=parent_fd)
+        raise
+    finally:
+        os.close(fd)
+    return (written.st_dev, written.st_ino)
+
+
+def _extract_member(
+    archive: tarfile.TarFile,
+    info: tarfile.TarInfo,
+    folder: Path,
+    folder_fd: int,
+    claimed: dict[tuple[int, int], str],
+    *,
+    archive_name: str,
+    remote_target: str | None,
+) -> tuple[int, int] | None:
+    """Write one vetted member through directory fds. Returns the new file's
+    identity, or None for a directory."""
+    parts = _member_parts(info.name)
+    try:
+        if not _FD_WALK:
+            return _write_by_path(
+                archive, info, folder, claimed, archive_name=archive_name, remote_target=remote_target
+            )
+        if not parts:
+            if not info.isdir():
+                raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), info.name)
+            if info.mtime is not None:
+                os.utime(folder_fd, (info.mtime, info.mtime))
+            return None
+        with _parent_dir(folder_fd, parts[:-1]) as parent_fd:
+            if info.isdir():
+                _write_dir(info, parent_fd, parts[-1])
+                return None
+            return _write_file(
+                archive,
+                info,
+                parent_fd,
+                parts[-1],
+                claimed,
+                archive_name=archive_name,
+                remote_target=remote_target,
+            )
+    except OSError as exc:
+        raise die(
+            f"Could not unpack {info.name} into {folder.name}: {exc.strerror or exc}",
+            fix=_unpack_fix(info, folder, exc),
+        ) from exc
+
+
+def extract_archive(path: Path, folder: Path, codec: str, *, remote_target: str | None = None) -> int:
+    """Unpack ``path`` into ``folder``. Returns the members it accounted for.
+
+    That is every member written plus every one refused for being the member
+    it is (reserved name, not a file or directory, absolute, ``..``, or a link
+    member), because callers compare the count with the archive's recorded
+    member count: such a refused member did arrive, and counting it as missing
+    made a complete archive from before case-folded reserved names read as
+    truncated. A member refused only because a local symlink made its path
+    escape is NOT accounted for: the archive holds data the folder is missing.
 
     Vetted and extracted one member at a time, because the stream is not
     seekable. An unsafe or reserved member is dropped with a warning rather
-    than aborting a restore that is otherwise sound.
+    than aborting a restore that is otherwise sound. Every write goes through
+    directory fds opened with O_NOFOLLOW, so a parent directory swapped for a
+    symlink after vetting cannot redirect it outside the folder.
     """
     written = 0
     refused = 0
-    with _tar_stream(path, codec, write=False) as archive:
-        for info in archive:
-            if not _vet_member(info, folder):
-                refused += 1
-                continue
-            if hasattr(tarfile, "data_filter"):
-                archive.extract(info, path=str(folder), filter="data")
-            else:  # pragma: no cover -- Python 3.11.0 to 3.11.3
-                archive.extract(info, path=str(folder))
-            written += 1
+    accounted_refused = 0
+    # (st_dev, st_ino) -> the member that wrote it. On a volume that folds case
+    # or Unicode normalization, two members can name one file: the second
+    # overwrote the first and the count still matched.
+    # shortcut: files only; directories differing in case merge without
+    # overwriting anything, so they are not refused. Upgrade if a member count
+    # check ever needs them.
+    claimed: dict[tuple[int, int], str] = {}
+    if not _FD_WALK and not hasattr(tarfile, "data_filter"):
+        # The by-path write leans on filter="data", which 3.11.0-3.11.3 lack.
+        raise die(
+            f"Restoring {path.name} here needs Python 3.11.4 or newer.",
+            fix="upgrade Python, or use the g.pyz or release binary   # nothing was written",
+        )
+    folder_fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY) if _FD_WALK else -1
+    try:
+        try:
+            with _tar_stream(path, codec, write=False) as archive:
+                for info in archive:
+                    reason = _vet_member(info, folder)
+                    if reason is not None:
+                        refused += 1
+                        if reason == "member":
+                            accounted_refused += 1
+                        continue
+                    identity = _extract_member(
+                        archive,
+                        info,
+                        folder,
+                        folder_fd,
+                        claimed,
+                        archive_name=path.name,
+                        remote_target=remote_target,
+                    )
+                    if identity is not None:
+                        claimed[identity] = info.name
+                    written += 1
+        except (tarfile.TarError, EOFError) as exc:
+            raise die(
+                f"{path.name} is truncated or corrupt: {exc}",
+                fix="--version N restores an older recorded copy   # the remote copy is untouched",
+            ) from exc
+    finally:
+        if folder_fd >= 0:
+            os.close(folder_fd)
     if refused:
         noun = "member" if refused == 1 else "members"
         warn(f"Skipped {refused} unsafe or reserved {noun} in {path.name}")
-    return written
+    return written + accounted_refused
 
 
 def archive_meta_of(meta: dict[str, object] | None) -> dict[str, object] | None:
@@ -375,7 +686,12 @@ def archive_versions(arch: dict[str, object] | None) -> list[dict[str, object]]:
     return [entry for entry in raw if isinstance(entry, dict)]
 
 
-def select_version(arch: dict[str, object], spec: str | None) -> dict[str, object]:
+def _belongs_to_folder(name: str, prefix: str) -> bool:
+    """True when a recorded object name starts this folder's permanent prefix."""
+    return name.startswith((f"{prefix} ", f"{prefix}."))
+
+
+def select_version(arch: dict[str, object], spec: str | None, prefix: str) -> dict[str, object]:
     """Pick a recorded version: the newest by default, else an index or a name.
 
     Without this, --keep would be storage with no way to read it back.
@@ -386,16 +702,27 @@ def select_version(arch: dict[str, object], spec: str | None) -> dict[str, objec
             f"{TOMBSTONE_NAME} records an archive but no versions of it.",
             fix=f"{program()} push P1",
         )
+
+    def owned(entry: dict[str, object]) -> dict[str, object]:
+        name = _mstr(entry, "name")
+        if not _belongs_to_folder(name, prefix):
+            raise die(
+                f"{TOMBSTONE_NAME} records {name!r}, which does not belong to {prefix}.",
+                code=2,
+                fix=f"check {TOMBSTONE_NAME} before retrying",
+            )
+        return entry
+
     if spec is None:
-        return versions[0]
+        return owned(versions[0])
     wanted = spec.strip()
     if wanted.isdecimal():
         index = int(wanted)
         if 1 <= index <= len(versions):
-            return versions[index - 1]
+            return owned(versions[index - 1])
     for entry in versions:
         if _mstr(entry, "name") == wanted:
-            return entry
+            return owned(entry)
     listing = "\n".join(f"  {i}  {entry.get('name')}" for i, entry in enumerate(versions, 1))
     raise die(
         f"No such version: {wanted}\nRecorded versions, newest first:\n{listing}",
@@ -420,14 +747,14 @@ def _version_remotes(entry: dict[str, object], recorded_dirs: Sequence[str]) -> 
     return list(recorded_dirs)
 
 
-def _already_deleted(tail: str) -> bool:
+def _already_deleted(said: str) -> bool:
     """True when a failed ``deletefile`` means the object was already gone.
 
     Covers rclone's "object not found" and "directory not found" wording
     across backends -- a surplus version pruning never pushed to is not a
     failure to clean up, it is already clean.
     """
-    return "not found" in tail.lower()
+    return "not found" in said.lower()
 
 
 def _remote_parent(recorded_dir: str) -> str:
@@ -445,7 +772,7 @@ def _remote_parent(recorded_dir: str) -> str:
     return head if sep else base
 
 
-def prune_versions(arch: dict[str, object], recorded_dirs: Sequence[str], keep: int) -> int:
+def prune_versions(arch: dict[str, object], recorded_dirs: Sequence[str], keep: int, prefix: str) -> int:
     """Drop all but the newest ``keep`` objects. Returns how many went.
 
     Only names already recorded in ``versions`` are ever deleted, and a failed
@@ -479,6 +806,9 @@ def prune_versions(arch: dict[str, object], recorded_dirs: Sequence[str], keep: 
         name = _mstr(entry, "name")
         if not name:
             continue
+        if not _belongs_to_folder(name, prefix):
+            held_back.append(entry)
+            continue
         entry_remotes = _version_remotes(entry, recorded_dirs)
         newest_parents = {_remote_parent(d) for d in newest_remotes}
         # Deduplicated: several recorded dirs can resolve to the same sibling
@@ -491,11 +821,11 @@ def prune_versions(arch: dict[str, object], recorded_dirs: Sequence[str], keep: 
             if proc.returncode == 0:
                 deleted.append(target_dir)
                 continue
-            tail = rclone_tail(proc)
-            if _already_deleted(tail):
+            said = tail(proc, "rclone")
+            if _already_deleted(said):
                 deleted.append(target_dir)
                 continue
-            warn(f"Could not remove {target}:\n{tail}")
+            warn(f"Could not remove {target}:\n{said}")
         remaining = [d for d in entry_remotes if d not in deleted]
         if remaining:
             entry["remotes"] = remaining
@@ -507,7 +837,7 @@ def prune_versions(arch: dict[str, object], recorded_dirs: Sequence[str], keep: 
 
 
 def would_prune(
-    existing: dict[str, object], dests: Sequence[str], recorded_dirs: Sequence[str], keep: int
+    existing: dict[str, object], dests: Sequence[str], recorded_dirs: Sequence[str], keep: int, prefix: str
 ) -> int:
     """How many copies a real push would remove, counted from the dry-run side.
 
@@ -527,6 +857,9 @@ def would_prune(
     newest_remotes = _version_remotes(incoming, recorded_dirs)
     removed = 0
     for entry in surplus:
+        name = _mstr(entry, "name")
+        if not name or not _belongs_to_folder(name, prefix):
+            continue
         entry_remotes = _version_remotes(entry, recorded_dirs)
         newest_parents = {_remote_parent(d) for d in newest_remotes}
         if entry_remotes and all(_remote_parent(d) in newest_parents for d in entry_remotes):

@@ -1,0 +1,131 @@
+bug fix:
+  - title: "moving or copying the current directory no longer targets the category itself"
+    description: |
+      `mv . Archive --force` or `cp . A --force` run from inside a folder
+      resolved `.` to a Path whose `.name` is empty. The destination became the
+      category directory itself, and under `--force` its contents were deleted
+      instead of relocating the folder the user was standing in.
+
+      The resolved source is now made absolute, so the folder's real name is
+      used and the command moves or copies that folder into the category.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/destination.py
+        - tests/test_move.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a failed approval relocation no longer leaves a traceback after a move"
+    description: |
+      When a folder moved, carrying its agent approval to the new path ran
+      unguarded. If the approval store could not be written, the raw OS error
+      escaped as a traceback after the folder had already moved, and the
+      command never printed its completion line.
+
+      The move now reports success first, then wraps the approval relocation
+      in the same error handling as the filesystem move: a clean message and
+      exit 1 when the store is unwritable.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/move.py
+        - tests/test_move.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "destination guards compare the archive root by inode, not by spelling"
+    description: |
+      The bury guard computed the target's location with a string relative path
+      and the nesting guard compared resolved path text. With the archive root
+      reached through a symlink, a real path inside the archive looked like it
+      was outside it, so a prefixed folder could be buried in another folder
+      and disappear from every lookup. With the root typed in another case, a
+      move into the source's own subfolder passed both guards and shutil.move
+      nested the folder inside itself.
+
+      Both guards now compare entries by inode, and the prefix guard skips the
+      folder being moved by inode, so a source path typed in another case no
+      longer blocks its own move as 'already taken'.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/destination.py
+        - tests/test_move.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a subfolder filed into another folder takes that folder's prefix"
+    description: |
+      Copying or moving a subfolder into another folder by prefix kept the old
+      parent's prefix, producing `P0002 Beta/P0001.01 Notes`, which `verify`
+      then flagged as carrying another folder's prefix.
+
+      A subfolder filed into another folder now gets the next free sub-number
+      under the destination folder's prefix, with `--rename` applied on top.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/destination.py
+        - tests/test_move.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "the bury refusal no longer hints at a move onto the source's own category"
+    description: |
+      Moving a folder that already lived in `Archive` into another folder
+      suggested `mv '<archive>/Archive/A0001 Old1' Archive`, which failed as
+      'Source and destination are the same'. The hint is now omitted when the
+      source is already filed at a category's level.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/destination.py
+        - tests/test_move.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a malformed prefix is refused as invalid input with exit 2"
+    description: |
+      `rename Q1 x`, `mksub zz x` and similar commands printed 'Not a valid
+      prefix' and exited 1, while the documented contract is that invalid
+      input exits 2. An invalid prefix now exits 2; the `cd` shell wrapper
+      only checks for a non-zero status.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/paths.py
+        - tests/test_cli.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

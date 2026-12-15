@@ -104,8 +104,9 @@ def cd(
 
     Then:  gcd P1
 
-    This command prints nothing to STDOUT and exits 1 on failure, so a failed
-    lookup can never be substituted into a 'cd' argument. The miss itself goes
+    This command prints nothing to STDOUT and exits non-zero on failure (2 for
+    a malformed prefix, 1 for a miss), so a failed lookup can never be
+    substituted into a 'cd' argument. The miss itself goes
     to stderr, which `$(...)` does not capture: silence there bought nothing
     and cost the only report of the failure. Every wrapper reads the exit
     status and has no message of its own to print, so a mistyped prefix landed
@@ -180,7 +181,10 @@ def shell_init(
     """
     # "launch", not "prefix": in this codebase a prefix is P0001.
     launch = " ".join(shlex.quote(part) for part in launcher())
-    base_arg = f" --path {shlex.quote(str(path))}" if path else ""
+    # Absolute: the functions are evaluated by every later shell, in whatever
+    # directory it starts in, so a typed relative path would point somewhere
+    # else -- and `~` would never be expanded at all.
+    base_arg = f" --path {shlex.quote(str(path.expanduser().absolute()))}" if path else ""
     greet_line = "\nclears" if greet else ""
     # OSC 0 sets the tab and the window title together; iTerm2 shows only the
     # window's for OSC 2. The hook is appended, not prepended, so it runs after

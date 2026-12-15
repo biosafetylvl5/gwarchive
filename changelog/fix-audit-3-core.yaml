@@ -1,0 +1,94 @@
+bug fix:
+  - title: "creating a folder with an accented name no longer fails every time"
+    description: |
+      The prefix clash guard compared a new folder against its rivals by name.
+      On a volume that stores names decomposed, the folder `create` or `mksub`
+      had just made came back from the scan spelled differently from the name
+      that was typed, so the folder counted itself as a rival: it removed its
+      own still-empty directory, allocated again, and lost the same way until
+      the five retries ran out. Every accented `create` and `mksub` failed and
+      no folder was left behind.
+
+      Rivals are now compared by inode, so a folder is never its own rival
+      however its name is stored, and a genuinely different folder carrying the
+      same number is still detected.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/paths.py
+        - tests/test_structure_cmds.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a copied subfolder gets its own sub-number instead of duplicating one"
+    description: |
+      `cp "P0001.01 Notes" Copy` left the copy called `P0001.01 Copy`: the
+      copy branch allocated a fresh number only for top-level folders, and a
+      subfolder name matches neither of the folder patterns that branch knew.
+      The parent then held two `.01` subfolders, which `verify` reported as an
+      error, and neither could be resolved on its own.
+
+      A copied subfolder now takes the next free sub-number under the same
+      parent, exactly as a copied top-level folder takes the next free prefix.
+      `mv` and `rename` still carry the number along.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/destination.py
+        - tests/test_move.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "the refusal to bury a folder now hints at the folder you were filing"
+    description: |
+      The remedy printed for `mv`/`cp` into a folder rather than a category
+      interpolated the target's prefix: for a source outside the archive called
+      `P0002 Notes` it advised moving whichever unrelated folder happened to
+      hold P0002, and for a copy it advised moving the original that was being
+      copied. Neither command named the source the user had given.
+
+      The hint now names the source path, quoted, and uses the verb that was
+      actually run.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/destination.py
+        - tests/test_move.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "the ambiguous-prefix hint suggests a command that actually works"
+    description: |
+      Two folders sharing a prefix were reported with the remedy `rename
+      A0001 "New name"`, which resolves the same ambiguous prefix and fails
+      the same way before renaming anything -- and `rename` keeps the prefix,
+      so it could never separate them. The hint now points at `verify`, which
+      reports which of the two is keeping the number.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/paths.py
+        - tests/test_structure_cmds.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

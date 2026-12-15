@@ -4,7 +4,9 @@ Fixtures live in conftest.py.
 """
 
 import json
+import os
 import re
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -234,7 +236,13 @@ def test_push_invokes_rclone_copy_and_writes_metadata(
     # Assert rclone was invoked with copy and --exclude
     assert len(calls) == 1
     folder_str = str(archive / "Project" / "P0001 Alpha")
-    assert calls[0] == ["copy", folder_str, "nas:archive/Project/P0001 Alpha", *external.RCLONE_EXCLUDES]
+    assert calls[0] == [
+        "copy",
+        folder_str,
+        "nas:archive/Project/P0001 Alpha",
+        "--create-empty-src-dirs",
+        *external.RCLONE_EXCLUDES,
+    ]
 
     # Local file is still there (push is non-destructive)
     assert doc.exists()
@@ -312,7 +320,7 @@ def test_offload_category_skips_already_offloaded_folders(
     res = run("offload", "P", "--remote", "nas:archive", "--yes", "--path", archive)
     assert res.exit_code == 0
     assert "Skipped" in res.stdout
-    assert len(calls) == 1  # only Beta transferred
+    assert sum(call[0] == "copyto" for call in calls) == 1  # only Beta transferred
     assert tombstone.is_offloaded(archive / "Project" / "P0002 Beta")
 
     # And when everything is already parked, it succeeds with a clear message.
@@ -356,7 +364,7 @@ def test_offload_deletes_local_contents_and_leaves_tombstone(
     res = run("offload", "P1", "--remote", "nas:archive", "--yes", "--path", archive)
     assert res.exit_code == 0
     assert "Offloaded" in res.stdout
-    assert len(calls) == 1
+    assert sum(call[0] == "copyto" for call in calls) == 1
 
     # Local contents deleted
     assert not doc.exists()
@@ -471,6 +479,33 @@ def test_sync_rejects_subfolders(archive: Path, rclone: Callable[..., list[list[
     assert res.exit_code == 1
     assert "top-level" in res.stderr
     assert "gwarchive push P0001" in res.stderr
+
+
+def test_sync_dot_selector_records_the_real_folder(
+    archive: Path,
+    rclone: Callable[..., list[list[str]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`push .` from inside a folder used the unresolved name, so the remote got ``.``."""
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "notes.txt").write_text("important data\n")
+
+    monkeypatch.chdir(folder)
+    res = run("push", ".", "--remote", "nas:archive", "--no-compress", "--path", archive)
+    assert res.exit_code == 0
+
+    assert calls[0] == [
+        "copy",
+        str(folder),
+        "nas:archive/Project/P0001 Alpha",
+        "--create-empty-src-dirs",
+        *external.RCLONE_EXCLUDES,
+    ]
+    meta = tombstone.read_tombstone(folder)
+    assert meta is not None
+    assert meta["prefix"] == "P0001"
 
 
 def test_offload_dry_run_on_already_offloaded_folder_reports_instead_of_dying(
@@ -748,7 +783,8 @@ def test_the_mirror_excludes_the_same_namespace_the_archive_does(
 
     assert run("push", "P1", "--no-compress", "--remote", remote, "--path", archive).exit_code == 0
     assert calls[0][0] == "copy"
-    assert calls[0][3:] == external.RCLONE_EXCLUDES
+    assert calls[0][3] == "--create-empty-src-dirs"
+    assert calls[0][4:] == external.RCLONE_EXCLUDES
 
 
 def test_no_compress_copies_files_and_records_no_archive(
@@ -852,7 +888,7 @@ def test_a_rename_between_pushes_does_not_invert_the_version_index(
     assert deleted == ["P0001 Alpha [draft].20260101-000001.tar.gz"]
     # And the newest is what a bare restore reaches for.
     arch = (tombstone.read_tombstone(folder) or {})["archive"]
-    assert tarball.select_version(arch, None)["name"] == "P0001 Aardvark.20260101-000003.tar.gz"  # type: ignore[arg-type]
+    assert tarball.select_version(arch, None, "P0001")["name"] == "P0001 Aardvark.20260101-000003.tar.gz"  # type: ignore[arg-type]
 
 
 def test_prune_does_not_retry_a_delete_it_already_made(
@@ -1035,6 +1071,60 @@ def test_offload_refuses_when_scratch_space_is_short(
     assert "scratch space" in res.stderr
     assert calls == []
     assert (folder / "notes.txt").is_file()
+
+
+def test_offload_dry_run_refuses_when_scratch_space_is_short(
+    archive: Path,
+    tmp_path: Path,
+    sample: Path,
+    rclone_local: list[list[str]],
+    gzip_codec: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dry run must not predict the success the real run refuses."""
+    calls = rclone_local
+    folder = sample
+
+    class NoRoom:
+        free = 1
+
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: NoRoom())
+
+    res = run("offload", "P1", "--remote", tmp_path / "remote", "--dry-run", "--path", archive)
+    assert res.exit_code == 1
+    assert "scratch space" in res.stderr
+    assert "Would offload" not in res.stdout
+    assert calls == []
+    assert (folder / "notes.txt").is_file()
+    assert not (folder / naming.TOMBSTONE_NAME).exists()
+
+
+def test_offload_reserves_a_tar_header_for_each_empty_file(
+    archive: Path,
+    tmp_path: Path,
+    folder: Path,
+    rclone_local: list[list[str]],
+    gzip_codec: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Payload bytes are not the whole cost: every member also carries a
+    512-byte tar header, so a tree of empty files needs room the size sum
+    cannot see. This passed with 100 bytes free and then died on ENOSPC.
+    """
+    (folder / "doc.txt").write_bytes(b"")
+    for n in range(49):
+        (folder / f"empty{n}").write_bytes(b"")
+
+    class NoRoom:
+        free = 100
+
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: NoRoom())
+
+    res = run("offload", "P1", "--remote", tmp_path / "remote", "--dry-run", "--path", archive)
+    assert res.exit_code == 1
+    assert "Not enough scratch space" in res.stderr
+    assert "Would offload" not in res.stdout
+    assert (folder / "doc.txt").is_file()
 
 
 def test_offload_aborts_before_deleting_when_the_archive_is_short(
@@ -1266,7 +1356,7 @@ def test_offload_skips_an_empty_folder_in_a_category_sweep(
     assert "Skipped" in res.stdout and "Beta" in res.stdout
     assert tombstone.is_offloaded(archive / "Project" / "P0001 Alpha")
     assert not tombstone.is_offloaded(archive / "Project" / "P0002 Beta")
-    assert len(calls) == 1
+    assert sum(call[0] == "copyto" for call in calls) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1535,6 +1625,77 @@ def test_offload_keeps_back_a_file_changed_after_the_snapshot(
     assert (folder / "late.txt").read_text() == "arrived after the snapshot\n"
 
 
+def test_offload_keeps_back_a_file_edited_after_the_snapshot(
+    archive: Path,
+    rclone: Callable[..., list[list[str]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Presence in the manifest is not enough: a path the snapshot still knows
+    but whose bytes changed since must survive, because the upload carried the
+    newer bytes and deleting them would lose the only copy that has them.
+    """
+    rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    doc = folder / "doc.txt"
+    doc.write_text("data\n")
+
+    from gwarchive.commands import upload
+
+    real_snapshot = upload.snapshot_manifest
+
+    def spy_snapshot(target: Path) -> dict[str, tuple[int, int]]:
+        manifest = real_snapshot(target)
+        # Same path, different size and mtime, landing after the snapshot.
+        (target / "doc.txt").write_text("edited after the snapshot\n")
+        return manifest
+
+    monkeypatch.setattr(upload, "snapshot_manifest", spy_snapshot)
+
+    res = run("offload", "P1", "--remote", "nas:archive", "--yes", "--no-compress", "--path", archive)
+    assert res.exit_code == 0
+    assert "changed or appeared" in res.stderr
+    assert doc.read_text() == "edited after the snapshot\n"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root unlinks from a read-only directory")
+def test_offload_reports_a_file_the_filesystem_refused_to_delete(
+    archive: Path,
+    rclone: Callable[..., list[list[str]]],
+) -> None:
+    """A refused unlink used to raise out of the delete loop, long after the
+    tombstone said offloaded: no message, no JSON, the batch abandoned. It is
+    now a leftover -- the same thing a file edited mid-run becomes -- and the
+    next folder still goes through.
+    """
+    rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    run("create", "P", "Beta", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    locked = folder / "sub"
+    locked.mkdir()
+    stuck = locked / "stuck.txt"
+    stuck.write_text("stay put\n")
+    locked.chmod(0o555)
+    other = archive / "Project" / "P0002 Beta"
+    (other / "doc.txt").write_text("beta\n")
+
+    try:
+        res = run("offload", "P", "--remote", "nas:archive", "--yes", "--json", "--path", archive)
+    finally:
+        locked.chmod(0o755)
+
+    assert res.exit_code == 0
+    assert res.exception is None or isinstance(res.exception, SystemExit)
+    assert len(json.loads(res.stdout)) == 2
+    assert "stuck.txt" in res.stderr
+    assert stuck.exists()
+    assert tombstone.is_offloaded(folder)
+    # The folder after the failure was still offloaded and emptied.
+    assert not (other / "doc.txt").exists()
+    assert tombstone.is_offloaded(other)
+
+
 # ---------------------------------------------------------------------------
 # Finding H7 -- keep_default falls back to the recorded keep, not just 1
 # ---------------------------------------------------------------------------
@@ -1686,15 +1847,873 @@ def test_offload_json_with_yes_still_works(
     assert json.loads(res.stdout)  # a document, not a prompt
 
 
-def test_offload_json_dry_run_is_unaffected(
+def test_offload_json_dry_run_without_yes_refuses_like_the_real_run(
     archive: Path,
     rclone: Callable[..., list[list[str]]],
 ) -> None:
-    """A dry run never prompts, so it never had the problem."""
-    rclone()
+    """A dry run must not predict success the real run refuses."""
+    calls = rclone()
     run("create", "P", "Alpha", "--path", archive)
-    (archive / "Project" / "P0001 Alpha" / "data.bin").write_bytes(b"hello world")
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "data.bin").write_bytes(b"hello world")
 
     res = run("offload", "P1", "--remote", "nas:archive", "--json", "--dry-run", "--path", archive)
+    assert res.exit_code == 2
+    assert res.stdout.strip() == ""
+    assert "cannot answer" in res.stderr
+    assert calls == []
+    assert (folder / "data.bin").exists()
+
+
+# ---------------------------------------------------------------------------
+# A second shell offloading a folder further down the batch
+#
+# Every tombstone was read once, before the prompt. When another shell
+# offloaded a later folder in the meantime, that folder held nothing but its
+# tombstone: this run packed a 0-member archive (verify passes 0 == 0) and
+# rebuilt the version index from its stale copy, so the other shell's version
+# vanished -- `restore` came back empty, and --keep 1 could delete the real
+# copy on the remote.
+# ---------------------------------------------------------------------------
+
+
+def test_offload_rereads_a_tombstone_a_second_shell_rewrote_mid_batch(
+    archive: Path,
+    rclone: Callable[..., list[list[str]]],
+    gzip_codec: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The prompt is a long wait; what came before it is not still true after."""
+    rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    run("create", "P", "Beta", "--path", archive)
+    (archive / "Project" / "P0001 Alpha" / "doc.txt").write_text("alpha\n")
+    beta = archive / "Project" / "P0002 Beta"
+    (beta / "doc.txt").write_text("beta\n")
+
+    from rich.text import Text
+
+    from gwarchive.commands import upload
+
+    real_confirm = upload.confirm_destructive
+    theirs: list[dict[str, object]] = []
+    fired: list[bool] = []
+
+    def spy_confirm(summary: str | Text, prompt: str, *, yes: bool) -> bool:
+        # Shell B, offloading P2 while A waits to start on P1. Marked first:
+        # B's own offload calls through here too.
+        if not fired:
+            fired.append(True)
+            assert run("offload", "P2", "--remote", "nas:other", "--yes", "--path", archive).exit_code == 0
+            arch = (tombstone.read_tombstone(beta) or {})["archive"]
+            theirs.extend(arch["versions"])  # type: ignore[index]
+        return real_confirm(summary, prompt, yes=yes)
+
+    monkeypatch.setattr(upload, "confirm_destructive", spy_confirm)
+
+    res = run("offload", "P", "--remote", "nas:archive", "--yes", "--path", archive)
     assert res.exit_code == 0
-    assert json.loads(res.stdout)
+
+    ours = (tombstone.read_tombstone(beta) or {})["archive"]["versions"]  # type: ignore[index]
+    assert ours == theirs
+    assert theirs and all(int(str(v["member_count"])) > 0 for v in theirs)
+
+
+# ---------------------------------------------------------------------------
+# Second audit round -- a remote that is the archive destroys it
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("command", ["push", "offload"])
+def test_a_remote_at_or_inside_the_archive_is_refused_before_any_transfer(
+    archive: Path, rclone: Callable[..., list[list[str]]], command: str
+) -> None:
+    """``--remote "$GWARCHIVE_BASE"`` makes the destination the folder itself.
+
+    rclone then has nothing to do, exits 0, and offload deletes every local
+    file believing it reached the remote.
+    """
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+
+    for remote in (str(archive), str(archive / "Project"), str(archive / "copy")):
+        for extra in ([], ["--dry-run"]):
+            res = run(command, "P1", "--no-compress", "--remote", remote, "--yes", *extra, "--path", archive)
+            assert res.exit_code == 2
+            assert "archive itself" in res.stderr
+            assert "Nothing to do" not in res.stderr
+    assert not calls
+    assert (folder / "doc.txt").read_text() == "body\n"
+
+
+def test_reusing_a_remote_moves_it_last_so_restore_reads_the_newest_copy(
+    archive: Path, tmp_path: Path, rclone_local: list[list[str]]
+) -> None:
+    """The recorded order is the fallback restore reads: last wins.
+
+    Pushing to A then B, editing, then offloading to A left A first, so
+    restore fetched B -- the copy that predates the edit.
+    """
+    first, second = tmp_path / "a", tmp_path / "b"
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("first\n")
+    assert run("push", "P1", "--no-compress", "--remote", first, "--path", archive).exit_code == 0
+    assert run("push", "P1", "--no-compress", "--remote", second, "--path", archive).exit_code == 0
+
+    (folder / "doc.txt").write_text("second\n")
+    assert run("offload", "P1", "--no-compress", "--remote", first, "--yes", "--path", archive).exit_code == 0
+    remotes = (tombstone.read_tombstone(folder) or {})["remotes"]
+    assert remotes == [
+        f"{second}/Project/P0001 Alpha",
+        f"{first}/Project/P0001 Alpha",
+    ]
+
+    assert run("restore", "P1", "--path", archive).exit_code == 0
+    assert (folder / "doc.txt").read_text() == "second\n"
+
+
+def test_push_leaves_the_tombstone_an_offload_rewrote_mid_upload(
+    archive: Path, rclone: Callable[..., list[list[str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """push's tombstone was built from a copy read before the upload.
+
+    An offload that finished in that window owned the folder and its version
+    index; push then wrote its stale copy back, dropping offloaded_at. The
+    next push found 0 files, recorded an empty archive over the real version,
+    and --keep 1 pruned the only copy on the remote.
+    """
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+
+    real = external.run_rclone
+    fired: list[bool] = []
+
+    def _fake(args: Sequence[str], *, capture_output: bool = False) -> subprocess.CompletedProcess[str]:
+        if not fired:
+            fired.append(True)
+            assert (
+                run(
+                    "offload", "P1", "--no-compress", "--remote", "nas:other", "--yes", "--path", archive
+                ).exit_code
+                == 0
+            )
+        return real(args, capture_output=capture_output)
+
+    monkeypatch.setattr(external, "run_rclone", _fake)
+
+    res = run("push", "P1", "--no-compress", "--remote", "nas:archive", "--path", archive)
+    assert res.exit_code == 1
+    assert "offloaded by another process" in res.stderr
+    assert tombstone.is_offloaded(folder)
+    assert not (folder / "doc.txt").exists()
+    assert calls
+
+
+def test_push_skips_a_folder_that_is_empty_but_records_a_version(
+    archive: Path, rclone: Callable[..., list[list[str]]]
+) -> None:
+    """0 local files is not an empty folder when the tombstone names a version.
+
+    Reaching this state means the push that emptied it lost offloaded_at -- see
+    the mid-upload test above. Recording an empty archive there destroys the
+    version index, and --keep 1 then prunes the object itself.
+    """
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    version = {"name": "P0001 Alpha.20260101-000001.tar.gz", "member_count": 2}
+    tombstone.write_tombstone(
+        folder,
+        {
+            "prefix": "P0001",
+            "remotes": [f"nas:archive/Project/{folder.name}"],
+            "archive": {"format": "tar.gz", "keep": 1, "versions": [version]},
+        },
+    )
+
+    res = run("push", "P1", "--remote", "nas:archive", "--path", archive)
+    assert res.exit_code == 1
+    assert "no local files" in res.stderr
+    assert "restore" in res.stderr
+    assert not calls
+    meta = tombstone.read_tombstone(folder) or {}
+    assert meta["archive"]["versions"] == [version]  # type: ignore[index]
+
+
+def test_push_of_a_category_skips_that_folder_and_pushes_the_rest(
+    archive: Path, rclone: Callable[..., list[list[str]]]
+) -> None:
+    """In a batch it is a skip, like an already-offloaded folder: the refusal
+    fired at the first such folder and backed up nothing after it."""
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    run("create", "P", "Beta", "--path", archive)
+    alpha = archive / "Project" / "P0001 Alpha"
+    (archive / "Project" / "P0002 Beta" / "doc.txt").write_text("beta\n")
+    tombstone.write_tombstone(
+        alpha,
+        {
+            "prefix": "P0001",
+            "remotes": [f"nas:archive/Project/{alpha.name}"],
+            "archive": {"format": "tar.gz", "keep": 1, "versions": [{"name": "gone.tar.gz"}]},
+        },
+    )
+
+    res = run("push", "P", "--no-compress", "--remote", "nas:archive", "--json", "--path", archive)
+    assert res.exit_code == 0
+    assert "P0001 Alpha" in res.stderr
+    entries = json.loads(res.stdout)
+    assert [e.get("skipped") for e in entries] == ["empty", None]
+    assert len(calls) == 1
+    assert calls[0][1].endswith("P0002 Beta")
+
+
+def test_offload_leaves_the_tombstone_a_second_offload_wrote_mid_copy(
+    archive: Path, rclone: Callable[..., list[list[str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same window as push: the copy runs for minutes on the copy read first."""
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+
+    real = external.run_rclone
+    fired: list[bool] = []
+
+    def _fake(args: Sequence[str], *, capture_output: bool = False) -> subprocess.CompletedProcess[str]:
+        if not fired:
+            fired.append(True)
+            assert (
+                run("offload", "P1", "--no-compress", "--remote", "nas:other", "--yes", "--path", archive)
+            ).exit_code == 0
+        return real(args, capture_output=capture_output)
+
+    monkeypatch.setattr(external, "run_rclone", _fake)
+
+    res = run("offload", "P1", "--no-compress", "--remote", "nas:archive", "--yes", "--path", archive)
+    assert res.exit_code == 1
+    assert "offloaded by another process" in res.stderr
+    assert calls
+    assert tombstone.is_offloaded(folder)
+    assert not (folder / "doc.txt").exists()
+    assert (tombstone.read_tombstone(folder) or {})["remotes"] == [f"nas:other/Project/{folder.name}"]
+
+
+@pytest.mark.parametrize("command", ["push", "offload"])
+def test_the_loose_copy_asks_rclone_for_empty_directories(
+    archive: Path, rclone: Callable[..., list[list[str]]], command: str
+) -> None:
+    """A directory that holds no files is still archive content.
+
+    Without the flag rclone's per-file mirror skips it, so a restore brought
+    back a folder that had lost every empty directory the user made.
+    """
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+    (folder / "empty").mkdir()
+
+    res = run(command, "P1", "--no-compress", "--remote", "nas:archive", "--yes", "--path", archive)
+    assert res.exit_code == 0
+    copy = next(c for c in calls if c[0] == "copy")
+    assert "--create-empty-src-dirs" in copy
+    assert copy[3:][-len(external.RCLONE_EXCLUDES) :] == external.RCLONE_EXCLUDES
+
+
+def test_push_of_a_category_skips_offloaded_leftovers_and_pushes_the_rest(
+    archive: Path, rclone: Callable[..., list[list[str]]]
+) -> None:
+    """One folder needing a decision stopped the whole category.
+
+    The refusal fired inside the loop, so nothing after the first
+    offloaded-with-leftovers folder was backed up, and no JSON was printed.
+    """
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    run("create", "P", "Beta", "--path", archive)
+    alpha = archive / "Project" / "P0001 Alpha"
+    (alpha / "doc.txt").write_text("leftover\n")
+    (archive / "Project" / "P0002 Beta" / "doc.txt").write_text("beta\n")
+    tombstone.write_tombstone(
+        alpha,
+        {
+            "prefix": "P0001",
+            "offloaded_at": "2026-01-01T00:00:00",
+            "file_count": 4,
+            "remotes": [f"nas:archive/Project/{alpha.name}"],
+        },
+    )
+
+    res = run("push", "P", "--no-compress", "--remote", "nas:archive", "--json", "--path", archive)
+    assert res.exit_code == 1
+    assert "P0001 Alpha: skipped -- offloaded" in res.stderr
+    entries = json.loads(res.stdout)
+    assert [e.get("skipped") for e in entries] == ["leftovers", None]
+    assert entries[1]["folder"].endswith("P0002 Beta")
+    assert [c[2] for c in calls] == ["nas:archive/Project/P0002 Beta"]
+    assert (alpha / "doc.txt").exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root unlinks from a read-only directory")
+def test_offload_does_not_call_a_file_it_could_not_delete_unuploaded(
+    archive: Path, rclone: Callable[..., list[list[str]]]
+) -> None:
+    """The upload carried every one of those bytes; only the unlink failed.
+
+    Reporting it as "changed or appeared after packing, unuploaded" points at
+    the uploader and hides the actual cause, and leaves a script no way to
+    tell the two leftovers apart.
+    """
+    rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    locked = folder / "sub"
+    locked.mkdir()
+    (locked / "stuck.txt").write_text("stay put\n")
+
+    locked.chmod(0o555)
+    try:
+        res = run("offload", "P1", "--remote", "nas:archive", "--yes", "--json", "--path", archive)
+    finally:
+        locked.chmod(0o755)
+
+    assert res.exit_code == 0
+    (entry,) = json.loads(res.stdout)
+    assert entry["leftover"] == ["sub/stuck.txt"]
+    assert "uploaded, but could not be deleted locally" in res.stderr
+    assert "unuploaded" not in res.stderr
+
+
+def test_the_printed_hint_quotes_a_selector_that_holds_a_space(
+    archive: Path, rclone: Callable[..., list[list[str]]]
+) -> None:
+    """A hint is meant to be pasted back into a shell."""
+    rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+    quoted = shlex.quote(str(folder))
+
+    push = run("push", str(folder), "--remote", "nas:archive", "--force-git", "--json", "--path", archive)
+    assert push.exit_code == 2
+    assert f"push {quoted}" in push.stderr
+
+    offload = run("offload", str(folder), "--remote", "nas:archive", "--json", "--path", archive)
+    assert offload.exit_code == 2
+    assert f"offload {quoted}" in offload.stderr
+
+
+# ---------------------------------------------------------------------------
+# Third audit round -- the guards that only held for one spelling or one moment
+# ---------------------------------------------------------------------------
+
+
+def _case_insensitive(directory: Path) -> bool:
+    """True when this filesystem folds case, so one directory has two spellings."""
+    probe = directory / "case-probe"
+    probe.write_text("")
+    try:
+        return (directory / "CASE-PROBE").exists()
+    finally:
+        probe.unlink()
+
+
+@pytest.mark.parametrize("command", ["push", "offload"])
+@pytest.mark.parametrize("form", ["path", ":local:"])
+def test_a_remote_in_another_case_is_still_the_archive(
+    archive: Path,
+    tmp_path: Path,
+    rclone: Callable[..., list[list[str]]],
+    command: str,
+    form: str,
+) -> None:
+    """The archive-as-remote guard compared Path.resolve() text.
+
+    APFS is case-insensitive, so the archive has more than one spelling and
+    resolve() hands back the spelling it was given. `offload P1 --remote
+    <archive in lowercase> --no-compress` copied the folder onto itself, rclone
+    exited 0, and every local file was deleted with no copy anywhere. The
+    `:local:` connection-string form reached the same place because it does not
+    start with a slash.
+    """
+    if not _case_insensitive(tmp_path):
+        pytest.skip("case-sensitive filesystem: this path has only one spelling")
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+    remote = str(archive).lower()
+    if form == ":local:":
+        remote = f":local:{remote}"
+
+    res = run(command, "P1", "--no-compress", "--remote", remote, "--yes", "--path", archive)
+
+    assert res.exit_code == 2
+    assert "archive itself" in res.stderr
+    assert calls == []
+    assert (folder / "doc.txt").read_text() == "body\n"
+
+
+@pytest.mark.parametrize("command", ["push", "offload"])
+def test_a_relative_local_remote_names_the_archive_from_inside_it(
+    archive: Path,
+    rclone: Callable[..., list[list[str]]],
+    command: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """rclone resolves a relative `:local:` path against the process's cwd.
+
+    The archive-as-remote guard only looked at `:local:` paths that start with
+    a slash, so from inside the archive `--remote :local:.` built a
+    destination that WAS the source folder: rclone exited 0 with nothing to
+    copy and offload deleted every local file believing it had been uploaded.
+    """
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+    monkeypatch.chdir(folder)
+
+    res = run(command, "P1", "--no-compress", "--remote", ":local:.", "--yes", "--path", archive)
+
+    assert res.exit_code == 2
+    assert "archive itself" in res.stderr
+    assert calls == []
+    assert (folder / "doc.txt").read_text() == "body\n"
+
+
+@pytest.mark.parametrize("command", ["push", "offload"])
+def test_a_dotdot_remote_through_a_missing_directory_is_still_the_archive(
+    archive: Path,
+    rclone: Callable[..., list[list[str]]],
+    command: str,
+) -> None:
+    """The archive-as-remote walk checks existing ancestors only.
+
+    rclone cleans `..` segments lexically before comparing source and
+    destination, so a path through a directory that does not exist resolves
+    to the archive itself while every exists() probe misses it. Offload then
+    deleted every local file believing the copy had succeeded.
+    """
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+    remote = os.path.join(str(archive), "..", "nope", "..", archive.name)
+
+    res = run(command, "P1", "--no-compress", "--remote", remote, "--yes", "--path", archive)
+
+    assert res.exit_code == 2
+    assert "archive itself" in res.stderr
+    assert calls == []
+    assert (folder / "doc.txt").read_text() == "body\n"
+
+
+def test_compressed_offload_to_a_fresh_local_remote_succeeds(
+    archive: Path,
+    tmp_path: Path,
+    rclone_local: list[list[str]],
+    gzip_codec: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Compressed objects land beside `dest`, so a fresh remote has no dir there.
+
+    rclone lsf on that missing directory exits 3; that is not the source
+    folder listing its tombstone, and must not fail the offload after upload.
+    """
+    calls = rclone_local
+    fake = external.run_rclone
+
+    def _fake(args: Sequence[str], *, capture_output: bool = False) -> subprocess.CompletedProcess[str]:
+        if args[0] == "lsf":
+            calls.append(list(args))
+            dest = Path(args[-1])
+            if not dest.is_dir():
+                return subprocess.CompletedProcess(
+                    ["rclone", *args], 3, "", "2026/12/14 ERROR : error listing: directory not found"
+                )
+        return fake(args, capture_output=capture_output)
+
+    monkeypatch.setattr(external, "run_rclone", _fake)
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+
+    res = run("offload", "P1", "--remote", tmp_path / "fresh", "--yes", "--path", archive)
+
+    assert res.exit_code == 0, res.stderr
+    assert not (folder / "doc.txt").exists()
+    assert tombstone.is_offloaded(folder)
+    assert any(call[0] == "lsf" for call in calls)
+
+
+@pytest.mark.skipif(shutil.which("rclone") is None, reason="no rclone on PATH; CI has none")
+def test_a_real_compressed_offload_to_a_fresh_local_remote_succeeds(
+    archive: Path, tmp_path: Path, gzip_codec: None
+) -> None:
+    """The same fresh-remote lsf exit 3 through the real binary."""
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+    remote = tmp_path / "fresh"
+
+    res = run("offload", "P1", "--remote", remote, "--yes", "--path", archive)
+
+    assert res.exit_code == 0, res.stderr
+    assert not (folder / "doc.txt").exists()
+    assert tombstone.is_offloaded(folder)
+    assert list(remote.glob("Project/P0001 Alpha.*.tar.gz"))
+
+
+def test_offload_refuses_a_destination_that_resolves_to_the_source(
+    archive: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An alias or type=local remote gets past the path guard up front.
+
+    After the copy, the destination itself is asked for its top-level files.
+    The mirror excludes the tombstone, so a destination listing it is the
+    source folder itself, and no local file may be deleted.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+    monkeypatch.setenv("RCLONE_CONFIG_MYARC_TYPE", "alias")
+    monkeypatch.setenv("RCLONE_CONFIG_MYARC_REMOTE", str(archive))
+    calls: list[list[str]] = []
+
+    def _fake(args: Sequence[str], *, capture_output: bool = False) -> subprocess.CompletedProcess[str]:
+        calls.append(list(args))
+        stdout = ""
+        if args[0] == "lsf":
+            root = Path(os.environ["RCLONE_CONFIG_MYARC_REMOTE"])
+            dest = root / args[-1].split(":", 1)[1]
+            stdout = "".join(f"{path.name}\n" for path in sorted(dest.iterdir()) if path.is_file())
+        return subprocess.CompletedProcess(["rclone", *args], 0, stdout, "")
+
+    monkeypatch.setattr(external, "run_rclone", _fake)
+
+    res = run("offload", "P1", "--no-compress", "--remote", "myarc:", "--yes", "--path", archive)
+
+    assert res.exit_code != 0
+    assert "not a separate destination" in res.stderr
+    assert (folder / "doc.txt").read_text() == "body\n"
+    assert not tombstone.is_offloaded(folder)
+    lsf = [call for call in calls if call[0] == "lsf"]
+    assert lsf == [["lsf", "--max-depth", "1", "--files-only", "myarc:Project/P0001 Alpha"]]
+
+
+def test_a_compressed_offload_into_itself_names_the_stray_object(
+    archive: Path, rclone: Callable[..., list[list[str]]], gzip_codec: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The object was copied beside the folder before the destination was
+    found to be the folder itself; the hint has to say how to remove it."""
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+    monkeypatch.setenv("RCLONE_CONFIG_MYARC_TYPE", "alias")
+    monkeypatch.setenv("RCLONE_CONFIG_MYARC_REMOTE", str(archive))
+    rclone()
+    real = external.run_rclone
+
+    def _lists_the_folder(
+        args: Sequence[str], *, capture_output: bool = False
+    ) -> subprocess.CompletedProcess[str]:
+        if args[0] == "lsf":
+            return subprocess.CompletedProcess(
+                ["rclone", *args], 0, f"{naming.TOMBSTONE_NAME}\ndoc.txt\n", ""
+            )
+        return real(args, capture_output=capture_output)
+
+    monkeypatch.setattr(external, "run_rclone", _lists_the_folder)
+
+    res = run("offload", "P1", "--remote", "myarc:", "--yes", "--path", archive)
+
+    assert res.exit_code != 0
+    assert "rclone deletefile 'myarc:Project/P0001 Alpha." in res.stderr
+    assert (folder / "doc.txt").read_text() == "body\n"
+
+
+@pytest.mark.skipif(shutil.which("rclone") is None, reason="no rclone on PATH; CI has none")
+def test_offload_refuses_a_real_alias_remote_pointing_at_the_archive(
+    archive: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same alias spelling through the real binary's path resolution."""
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+    monkeypatch.setenv("RCLONE_CONFIG_MYARC_TYPE", "alias")
+    monkeypatch.setenv("RCLONE_CONFIG_MYARC_REMOTE", str(archive))
+
+    res = run("offload", "P1", "--no-compress", "--remote", "myarc:", "--yes", "--path", archive)
+
+    assert res.exit_code != 0
+    assert "not a separate destination" in res.stderr
+    assert (folder / "doc.txt").read_text() == "body\n"
+    assert not tombstone.is_offloaded(folder)
+
+
+def test_a_symlink_made_during_the_git_step_is_not_deleted(
+    archive: Path,
+    rclone: Callable[..., list[list[str]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """rclone skips a symlink; the pre-delete snapshot must not record one.
+
+    The unsupported-member check runs before the git step, which can take
+    minutes and create a link of its own. The snapshot then lstat'd it, the
+    `--no-compress` copy had skipped it, and the delete removed the only copy
+    of what never travelled.
+    """
+    rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+
+    from gwarchive.commands import upload
+
+    real_git_step = upload.git_step
+
+    def git_step_then_link(
+        run_state: object, target: Path, meta: dict[str, object], *, as_json: bool
+    ) -> dict[str, object] | None:
+        (target / "late-link").symlink_to(target / "doc.txt")
+        return real_git_step(run_state, target, meta, as_json=as_json)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(upload, "git_step", git_step_then_link)
+
+    res = run("offload", "P1", "--remote", "nas:archive", "--yes", "--no-compress", "--path", archive)
+
+    assert res.exit_code == 0
+    assert "changed or appeared" in res.stderr
+    assert (folder / "late-link").is_symlink(), "a symlink the copy skipped was deleted"
+
+
+def test_push_leaves_the_tombstone_an_offload_rewrote_during_the_git_step(
+    archive: Path, rclone: Callable[..., list[list[str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """push writes a second tombstone when the git step records something.
+
+    That write was built from the copy read before the git step, which runs
+    for minutes: an offload finishing in that window had its offloaded_at and
+    version index overwritten, and the push then reported a folder it never
+    copied as pushed.
+    """
+    rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "doc.txt").write_text("body\n")
+
+    from gwarchive.commands import upload
+
+    real_git_step = upload.git_step
+    record: dict[str, object] = {"repos": [{"name": folder.name}]}
+    fired: list[bool] = []
+
+    def git_step_then_offload(
+        run_state: object, target: Path, meta: dict[str, object], *, as_json: bool
+    ) -> dict[str, object] | None:
+        if not fired:
+            fired.append(True)
+            second = run(
+                "offload", "P1", "--no-compress", "--remote", "nas:other", "--yes", "--path", archive
+            )
+            assert second.exit_code == 0
+            return record
+        return real_git_step(run_state, target, meta, as_json=as_json)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(upload, "git_step", git_step_then_offload)
+
+    res = run("push", "P1", "--no-compress", "--remote", "nas:archive", "--path", archive)
+
+    assert res.exit_code == 1
+    assert "offloaded by another process" in res.stderr
+    assert tombstone.is_offloaded(folder)
+    assert not (folder / "doc.txt").exists()
+    assert (tombstone.read_tombstone(folder) or {})["remotes"] == [f"nas:other/Project/{folder.name}"]
+
+
+def test_rclone_is_told_not_to_print_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    """$RCLONE_PROGRESS=true makes rclone print its progress block to stdout.
+
+    stdout is the --json document and the dry-run report; a flag beats the
+    environment variable, so every invocation carries it.
+    """
+    seen: list[list[str]] = []
+
+    def _fake_subprocess_run(cmd: Sequence[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", _fake_subprocess_run)
+
+    external.run_rclone(["lsd", "nas:"])
+
+    assert seen == [["rclone", "--progress=false", "--dry-run=false", "lsd", "nas:"]]
+
+
+def test_rclone_inherits_no_environment_that_can_skip_or_dry_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """$RCLONE_DRY_RUN=true or a filter/skip variable turns copy into a no-op.
+
+    rclone exits 0 either way, so offload deletes files that never uploaded.
+    The fixed argv disables dry-run and drops the settings that can omit files.
+    """
+    seen: list[tuple[list[str], dict[str, object]]] = []
+
+    def _fake_subprocess_run(cmd: Sequence[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen.append((list(cmd), kwargs))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    dangerous = {
+        "RCLONE_DRY_RUN": "true",
+        "RCLONE_INCLUDE": "*.txt",
+        "RCLONE_INCLUDE_FROM": "/tmp/inc",
+        "RCLONE_EXCLUDE": "*.txt",
+        "RCLONE_EXCLUDE_FROM": "/tmp/exc",
+        "RCLONE_EXCLUDE_IF_PRESENT": ".ignore",
+        "RCLONE_FILTER": "- *.txt",
+        "RCLONE_FILTER_FROM": "/tmp/filt",
+        "RCLONE_FILES_FROM": "/tmp/files",
+        "RCLONE_FILES_FROM_RAW": "/tmp/files-raw",
+        "RCLONE_FILES_FROM0": "/tmp/files0",
+        "RCLONE_MIN_AGE": "1y",
+        "RCLONE_MIN_SIZE": "1G",
+        "RCLONE_MAX_AGE": "1y",
+        "RCLONE_MAX_SIZE": "1K",
+        "RCLONE_MAX_DEPTH": "1",
+        "RCLONE_IGNORE_EXISTING": "true",
+        "RCLONE_UPDATE": "true",
+        "RCLONE_SIZE_ONLY": "true",
+        "RCLONE_COMPARE_DEST": "/tmp/already",
+        "RCLONE_LOCAL_ONE_FILE_SYSTEM": "true",
+    }
+    for name, value in dangerous.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("RCLONE_CONFIG_NAS_TYPE", "local")
+
+    monkeypatch.setattr(subprocess, "run", _fake_subprocess_run)
+
+    external.run_rclone(["copy", "/src", "nas:dst"])
+
+    ((cmd, kwargs),) = seen
+    assert cmd == ["rclone", "--progress=false", "--dry-run=false", "copy", "/src", "nas:dst"]
+    env = kwargs["env"]
+    assert isinstance(env, dict)
+    assert not dangerous.keys() & env.keys()
+    assert env["RCLONE_CONFIG_NAS_TYPE"] == "local"
+
+
+def test_git_output_that_is_not_utf8_does_not_crash_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A config value holding a byte that is not UTF-8.
+
+    _run_bounded decoded git's output strictly, so UnicodeDecodeError came out
+    of communicate() and every command that discovered repositories crashed
+    rather than reading the rest of the config.
+    """
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    with (repo / ".git" / "config").open("ab") as handle:
+        handle.write(b"[user]\n\tname = x\xffy\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+    proc = external.run_git(["config", "--list"], cwd=repo)
+
+    assert proc.returncode == 0
+    assert "user.name=x" in proc.stdout
+    assert "\udcff" in proc.stdout
+
+
+def test_offload_rechecks_for_unsupported_members_after_the_prompt(
+    archive: Path, rclone: Callable[..., list[list[str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A symlink made while the confirmation waits is skipped by rclone under
+    --no-compress and then deleted along with everything else.
+
+    The check ran only before the prompt, which is the longest wait in the
+    command.
+    """
+    rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "real.txt").write_text("data\n")
+
+    from rich.text import Text
+
+    from gwarchive.commands import upload
+
+    real_confirm = upload.confirm_destructive
+
+    def confirm_then_link(summary: str | Text, prompt: str, *, yes: bool) -> bool:
+        (folder / "late.txt").symlink_to(folder / "real.txt")
+        return real_confirm(summary, prompt, yes=yes)
+
+    monkeypatch.setattr(upload, "confirm_destructive", confirm_then_link)
+
+    res = run("offload", "P1", "--no-compress", "--remote", "nas:archive", "--yes", "--path", archive)
+
+    assert res.exit_code == 1
+    assert "late.txt" in res.stderr
+    assert (folder / "late.txt").is_symlink()
+    assert (folder / "real.txt").read_text() == "data\n"
+    assert not tombstone.is_offloaded(folder)
+
+
+def test_offload_json_reports_a_symlink_found_after_the_prompt_as_skipped(
+    archive: Path, rclone: Callable[..., list[list[str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A skipped folder still needs a result and a failing exit under --json."""
+    calls = rclone()
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    (folder / "real.txt").write_text("data\n")
+
+    from rich.text import Text
+
+    from gwarchive.commands import upload
+
+    real_confirm = upload.confirm_destructive
+
+    def confirm_then_link(summary: str | Text, prompt: str, *, yes: bool) -> bool:
+        (folder / "late.txt").symlink_to(folder / "real.txt")
+        return real_confirm(summary, prompt, yes=yes)
+
+    monkeypatch.setattr(upload, "confirm_destructive", confirm_then_link)
+
+    res = run(
+        "offload", "P1", "--no-compress", "--remote", "nas:archive", "--yes", "--json", "--path", archive
+    )
+
+    assert res.exit_code == 1
+    (entry,) = json.loads(res.stdout)
+    assert entry["folder"].endswith("P0001 Alpha")
+    assert entry["skipped"] == "unsupported"
+    assert entry["offloaded"] is False
+    assert entry["remotes"] == []
+    assert set(entry) == {
+        "folder",
+        "prefix",
+        "category",
+        "size",
+        "file_count",
+        "remotes",
+        "archive",
+        "pruned",
+        "leftover",
+        "offloaded",
+        "git",
+        "dry_run",
+        "skipped",
+    }
+    assert calls == []
+    assert (folder / "late.txt").is_symlink()
+    assert not tombstone.is_offloaded(folder)

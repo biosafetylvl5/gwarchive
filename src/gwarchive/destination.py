@@ -11,6 +11,7 @@ printed "Would move" and exited 0 for a destination the real command rejects.
 """
 
 import os
+import shlex
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -20,7 +21,8 @@ import typer
 from gwarchive import clock
 from gwarchive.naming import (
     CATEGORIES,
-    CATEGORY_NAMES,
+    CATEGORY_BY_NAME,
+    SUBFOLDER_RE,
     category_letter_for,
     folder_descriptor,
     folder_prefix,
@@ -31,10 +33,12 @@ from gwarchive.naming import (
 from gwarchive.output import die, note, program, warn
 from gwarchive.paths import (
     allocate_number,
+    allocate_subnumber,
     display,
     find_folders_by_prefix,
-    rel,
+    parts_below,
     resolve_prefix,
+    same_entry,
 )
 
 
@@ -94,11 +98,8 @@ def _category_letter_for_dir(literal: Path, base_path: Path) -> str | None:
     prefix handling that the category form gets. Comparing by ``samefile``
     catches it regardless of the case the user typed.
     """
-    if not literal.is_dir():
-        return None
     for letter, name in CATEGORIES.items():
-        candidate = base_path / name
-        if candidate.is_dir() and os.path.samefile(literal, candidate):
+        if same_entry(literal, base_path / name):
             return letter
     return None
 
@@ -137,11 +138,16 @@ def resolve_destination(
     if letter is not None:
         dest_dir = base_path / CATEGORIES[letter]
         target = dest_dir / name_in_category(source_path.name, letter, base_path, date_override, fresh_number)
-    elif normalize_prefix(destination):
+    elif dest_prefix := normalize_prefix(destination):
         dest_folder = resolve_prefix(destination, base_path)
         if dest_folder is None:
             raise typer.Exit(1)
-        target = dest_folder / source_path.name
+        if sub := SUBFOLDER_RE.match(source_path.name):
+            number = allocate_subnumber(dest_folder, dest_prefix)
+            desc = f" {sub.group(3)}" if sub.group(3) else ""
+            target = dest_folder / f"{dest_prefix}.{number:02d}{desc}"
+        else:
+            target = dest_folder / source_path.name
     elif os.sep in destination or destination.startswith("~"):
         check_name(destination, path=True)
         literal = _literal_destination(destination, base_path)
@@ -184,7 +190,12 @@ def resolve_destination(
         # P0001 and then died blaming permanence -- refusing the most natural
         # way to duplicate a folder, and blaming the wrong thing for it.
         name = source_path.name
-        if fresh_number and (prefix := folder_prefix(name)):
+        if fresh_number and (sub := SUBFOLDER_RE.match(name)):
+            # A copy of a subfolder is a new subfolder too: keeping `.01` gave
+            # the parent two of them, and verify flagged the duplicate.
+            number = allocate_subnumber(source_path.parent, sub.group(1))
+            name = f"{sub.group(1)}.{number:02d} {sub.group(3) or ''}"
+        elif fresh_number and (prefix := folder_prefix(name)):
             name = f"{prefix[0]}{allocate_number(prefix[0], base_path):04d} {folder_descriptor(name) or ''}"
         target = source_path.parent / rename_preserving_prefix(name.strip(), destination)
 
@@ -196,33 +207,16 @@ def resolve_destination(
 
 def check_not_nested(source_path: Path, target: Path) -> None:
     """Refuse to move a folder into itself, or onto one of its own ancestors."""
-    source_resolved = source_path.resolve()
-    target_resolved = target.resolve()
-    if source_resolved == target_resolved:
+    if same_entry(source_path, target) and source_path.name == target.name:
         raise die(f"Source and destination are the same: {source_path}")
-    if source_resolved in target_resolved.parents:
+    if any(same_entry(source_path, ancestor) for ancestor in target.parents):
         raise die(f"Cannot move {source_path.name} inside itself")
-    if target_resolved in source_resolved.parents:
+    if any(same_entry(target, ancestor) for ancestor in source_path.parents):
         # A destination that resolves to an ancestor of the source -- the
         # descriptors ".", ".." and "" all used to land here -- made
         # check_no_overwrite's --force rmtree the directory the source itself
         # lives in, deleting siblings along with it.
         raise die(f"{target} is an ancestor of {source_path.name} -- refusing to delete it")
-
-
-def is_same_entry(source_path: Path, target: Path) -> bool:
-    """True when source and target name the same filesystem entry.
-
-    By inode, not string: a case-only or Unicode-normalisation-only rename on
-    a volume that folds them compares unequal as text, which is what made
-    --force rmtree the very directory a rename was trying to produce.
-    """
-    if not destination_taken(target):
-        return False
-    try:
-        return os.path.samefile(source_path, target)
-    except OSError:
-        return False
 
 
 def destination_taken(target: Path) -> bool:
@@ -247,7 +241,7 @@ def check_no_overwrite(
     """
     if not destination_taken(target):
         return
-    if is_same_entry(source_path, target):
+    if same_entry(source_path, target):
         raise die(f"{display(target, base_path)} is {source_path.name} -- nothing to copy onto itself.")
     if force:
         warn(f"Overwriting: {display(target, base_path)}")
@@ -259,19 +253,60 @@ def check_no_overwrite(
     raise die(f"Destination already exists: {display(target, base_path)}", fix=fix)
 
 
-def check_prefix_available(target: Path, base_path: Path, source_path: Path | None) -> None:
-    """Refuse a move or copy that would produce two folders with one prefix."""
-    if rel(target.parent, base_path) not in CATEGORY_NAMES:
+def check_prefix_available(target: Path, base_path: Path, source_path: Path, *, moving: bool = True) -> None:
+    """Refuse a move or copy that would produce two folders with one prefix.
+
+    ``moving`` is what the source does: a move takes the prefix with it, so the
+    source is skipped as the folder being moved; a copy leaves it in place, so
+    the source still holds the number and a target reusing it is a clash.
+
+    Also refuses burying a prefixed FOLDER inside another folder: prefixes are
+    resolved only at a category's own level, so a nested one is both unfindable
+    and unallocated against. Only a folder qualifies -- a file never holds a
+    prefix, whatever it is called -- and only inside the archive: a target
+    outside it is on no scanned level, so nesting it there hides nothing.
+    """
+    prefix = folder_prefix(target.name)
+    parts = parts_below(target.parent, base_path)
+    inside_archive = parts is not None
+    at_category_level = parts is not None and len(parts) == 1 and parts[0].upper() in CATEGORY_BY_NAME
+
+    if prefix and not at_category_level and inside_archive and source_path.is_dir():
+        # find, list and allocate_number scan one level under a category, so a
+        # prefixed folder nested deeper is invisible: its number is reissued to
+        # a new folder, the original drops out of every lookup, and moving it
+        # back is refused as taken.
+        source_parent_parts = parts_below(source_path.parent, base_path)
+        source_in_category = (
+            source_parent_parts is not None
+            and len(source_parent_parts) == 1
+            and source_parent_parts[0].upper() in CATEGORY_BY_NAME
+        )
+        raise die(
+            f"{display(target, base_path)} would sit inside a folder, not a category.\n"
+            f"Prefixes only resolve at a category's own level, so {prefix} would vanish from "
+            "find, cd and number allocation.",
+            # The verb and the path, not the target's prefix: that named
+            # whatever unrelated folder held the number, and told a copy to
+            # move the original it was copying. A source already filed at a
+            # category's level has no better category to be pointed at.
+            fix=(
+                None
+                if source_in_category
+                else f"{program()} {'mv' if moving else 'cp'} {shlex.quote(str(source_path))} Archive"
+            ),
+            code=2,
+        )
+
+    if not at_category_level:
         return
 
-    prefix = folder_prefix(target.name)
     if not prefix:
         warn(f"{target.name} has no GWArchive prefix -- 'verify' will flag it.")
         return
 
-    source_resolved = source_path.resolve() if source_path else None
     for existing in find_folders_by_prefix(prefix, base_path):
-        if source_resolved and existing.resolve() == source_resolved:
+        if moving and same_entry(existing, source_path):
             continue
         raise die(
             f"{prefix} is already taken by {display(existing, base_path)}\n"
@@ -309,8 +344,8 @@ def locate_source(source: str, base_path: Path) -> Path:
     """Resolve a source argument, which may be a path or a prefix."""
     source_path = Path(source).expanduser()
     if source_path.exists():
-        return source_path
+        return Path(os.path.abspath(source_path))
     found = resolve_prefix(source, base_path, quiet=True)
     if found:
         return found
-    raise die(f"Source not found: {source}", fix=f"{program()} find {source}")
+    raise die(f"Source not found: {source}", fix=f"{program()} find {shlex.quote(source)}")

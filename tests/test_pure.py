@@ -34,6 +34,7 @@ def test_folder_descriptor_reads_live_and_retired_names() -> None:
 def test_rename_preserving_prefix_keeps_the_identifier() -> None:
     assert naming.rename_preserving_prefix("P0001 Alpha", "Renamed") == "P0001 Renamed"
     assert naming.rename_preserving_prefix("2020-01-01-P0002-Beta", "Renamed") == "2020-01-01-P0002-Renamed"
+    assert naming.rename_preserving_prefix("P0001.01 Notes", "Renamed") == "P0001.01 Renamed"
 
 
 def test_matches_pattern_exact_is_equality_not_substring() -> None:
@@ -105,6 +106,8 @@ def test_parts_below_matches_by_inode_through_a_symlinked_base(tmp_path: Path) -
         ("[draft] Ünïcödé 👨\u200d👩\u200d👧", False, None),
         ("back\\slash", False, None),
         ("a/b", False, "separator"),
+        ("", False, "empty"),
+        ("   ", False, "empty"),
         ("./dir/P0001 x", True, None),
         ("x\ny", False, "control"),
         ("./x\x1b/y", True, "control"),

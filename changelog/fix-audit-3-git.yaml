@@ -1,0 +1,190 @@
+bug fix:
+  - title: "a filter driver named with capitals or dots is disarmed again"
+    description: |
+      `_read_config` lowercased every key it recorded as the repository's own,
+      and `untrusted_overrides` read the driver out of `key.split(".")[1]`. A
+      driver's name is its config subsection, and git keeps that case and
+      compares it exactly, while a subsection may itself hold dots: the
+      repository's `[filter "Evil"]` was disarmed as `filter.evil` and
+      `[filter "a.b"]` as `filter.a`, neither of which is a match. Both clean
+      filters stayed armed and ran during `git status` in pre-flight,
+      `--dry-run` included.
+
+      Local keys are now stored as git prints them (section and variable
+      lowercased, subsection preserved), and the driver is cut from the last
+      dot.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a remote named like the push address can no longer redirect a push"
+    description: |
+      `git push <address>` looks its argument up as a remote NAME before
+      treating it as a URL, and git runs that remote's `uploadpack` for
+      `ls-remote` and its `url` for the push. A repository could therefore
+      define `remote."<push url>".url` at a path of its choosing and
+      `remote."<push url>".uploadpack` as a program, which ran during
+      `--dry-run`; the push and the read-back then reached a fake server, and
+      offload would trust a copy that is not there.
+
+      Pre-flight refuses a local `remote.*` key whose name holds a colon -- no
+      real remote name does -- alongside the `url.*` keys it already refused,
+      naming each one and the command that removes it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a repository can no longer have the run write a cookie file"
+    description: |
+      `http.cookieFile` and `http.saveCookies` in a repository's own config are
+      handed to git as-is: there is no `-c` that outranks them, so a
+      `--dry-run` -- which `AGENTS.md` promises only reads -- could be made to
+      write a file at a path of the repository's choosing.
+
+      Pre-flight now refuses a repository whose local config sets any `http.*`
+      key, naming each one and the command that removes it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a repository can no longer name the program git lfs runs for an extension"
+    description: |
+      `lfs.extension.<n>.clean` and `.smudge` are programs git-lfs runs for
+      itself, through the USER's global `filter.lfs.*` driver. The overrides
+      blanked only the filter drivers the repository defined, so these stayed
+      armed: the repository's program ran as the user during `lfs push`.
+
+      Every local `lfs.extension.<n>.*` key now has both commands blanked,
+      with the extension name read from the config as git prints it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a configuration hook can no longer run during the wip commit"
+    description: |
+      `GIT_SAFETY` disarms hooks with `core.hooksPath=/dev/null`, which covers
+      hooks that are files. A config hook -- `hook.<name>.command` and
+      `hook.<name>.event`, git 2.36 and newer -- is not a file and ignores that
+      path, so `_wip_commit`'s read-tree and add ran the repository's program
+      as the user.
+
+      Every local `hook.<name>.*` key now gets `hook.<name>.enabled=false` on
+      the commands that carry the overrides.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "the pushes no longer lazy fetch through a partial clone"
+    description: |
+      `GIT_NO_LAZY_FETCH` was set on the local commands only. `_push` and
+      `_lfs_push` passed the ssh environment alone, so a partial clone could
+      fetch a missing object from its own promisor remote during a push -- and
+      that remote's `uploadpack` is the repository's to name.
+
+      Every network command's environment now carries it, ssh options or not.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a required filter fails the wip commit again instead of committing raw files"
+    description: |
+      The overrides passed `filter.<driver>.required=false` for every driver
+      they blanked, which was right for the pre-flight `git status` and wrong
+      everywhere else: `--wip`'s `add -A` then accepted the driver's files
+      uncleaned and the commit recorded the raw bytes -- for Git LFS, the
+      pointer file's placeholder rather than its content -- where the unfixed
+      code had failed the run.
+
+      `required=false` now travels with the `git status` call alone; the
+      --wip commit fails with "could not build the --wip commit" as before.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a filter driver named with an equals sign stayed armed during the dry run"
+    description: |
+      `git -c key=value` splits the pair at the FIRST `=`, so the blanking
+      `-c filter.x=y.clean=` landed on key `filter.x` with value `y.clean=`.
+      The repository's own `filter.x=y.clean` -- a driver name .gitattributes
+      can select -- stayed armed, and its program ran during `git status` in
+      pre-flight, `--dry-run` included. The same escape covered
+      `lfs.extension.<n>`, `lfs.customtransfer.<n>` and `hook.<n>`.
+
+      Pre-flight now refuses a repository whose local config has any key with a
+      subsection holding `=`, naming each one and the command that removes it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

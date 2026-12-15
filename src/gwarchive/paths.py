@@ -4,15 +4,11 @@
 as a failure rather than returning the first match. There is no index or
 database anywhere in this tool -- the filesystem is the source of truth, so
 allocation works by scanning every category including Old/.
-
-`transfer_message` lives here rather than in output because it needs
-`display()`. Moving it up to output would make output reach into layer 2, and
-rewriting its signature to take pre-rendered strings would scatter twenty
-display() calls across its ten call sites in place of the one it makes now.
-One layer down was the cheaper answer than either.
 """
 
 import os
+import shlex
+from collections.abc import Iterable
 from pathlib import Path
 
 from rich.text import Text
@@ -26,7 +22,7 @@ from gwarchive.naming import (
     folder_prefix,
     normalize_prefix,
 )
-from gwarchive.output import die, error, hint, labelled_message, program
+from gwarchive.output import die, error, hint, program
 
 
 def get_base_path() -> Path:
@@ -54,16 +50,12 @@ def ensure_directory(path: Path) -> bool:
     return True
 
 
-def rel(path: Path, base: Path) -> str:
-    try:
-        return os.path.relpath(str(path), str(base))
-    except ValueError:  # different drive on Windows
-        return str(path)
-
-
 def display(path: Path, base: Path) -> str:
     """Shortest unambiguous rendering of a path for human output."""
-    relative = rel(path, base)
+    try:
+        relative = os.path.relpath(str(path), str(base))
+    except ValueError:  # different drive on Windows
+        relative = str(path)
     return str(path) if relative.startswith("..") else relative
 
 
@@ -124,9 +116,9 @@ def resolve_prefix(prefix: str, base_path: Path, quiet: bool = False) -> Path | 
     """
     normalized = normalize_prefix(prefix)
     if not normalized:
-        if not quiet:
-            error(f"Not a valid prefix: {prefix}  (expected e.g. P1, P01 or P0001)")
-        return None
+        if quiet:
+            return None
+        raise die(f"Not a valid prefix: {prefix}  (expected e.g. P1, P01 or P0001)", code=2)
 
     matches = find_folders_by_prefix(normalized, base_path)
     if not matches:
@@ -140,7 +132,9 @@ def resolve_prefix(prefix: str, base_path: Path, quiet: bool = False) -> Path | 
             for match in matches:
                 listing.append(f"\n{display(match, base_path)}")
             error(listing)
-            hint(f'{program()} rename {normalized} "New name"')
+            # Not `rename`: it resolves the same ambiguous prefix and fails
+            # again, and it keeps the prefix, so it cannot tell the two apart.
+            hint(f"{program()} verify")
         return None
     return matches[0]
 
@@ -180,9 +174,50 @@ def allocate_subnumber(parent_folder: Path, parent_prefix: str) -> int:
     return max_num + 1
 
 
-def transfer_message(verb: str, source: Path, target: Path, base_path: Path) -> Text:
-    """Two local paths, one per line."""
-    return labelled_message(verb, [("from", display(source, base_path)), ("to", display(target, base_path))])
+def same_entry(a: Path, b: Path) -> bool:
+    """True when ``a`` and ``b`` name the same filesystem entry, by inode.
+
+    Not a string comparison: a case-only or Unicode-normalisation-only
+    difference compares unequal as text on a volume that folds them, and a
+    missing path raises rather than answering, so there is no existence test
+    to add before this.
+    """
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def yield_prefix(own: Path, rivals: Iterable[Path]) -> bool:
+    """Hand ``own``'s number back when another folder already carries it.
+
+    Two shells scanning the tree in the same instant see the same next number
+    and create different names with it -- neither mkdir notices, so both would
+    hold a prefix that is meant to be unique and permanent. ANY rival with the
+    same number is a clash, whichever name sorts first: comparing the names let
+    the earlier one keep the number even though the later one was already on
+    disk, and both folders stayed.
+
+    The loser removes its own still-empty folder and the caller allocates
+    again. When both sides see each other both hand the number back, so the
+    caller sleeps before retrying rather than racing in lockstep.
+
+    ``rivals`` are the folders carrying the same number, compared to ``own`` by
+    inode: HFS+ stores names decomposed, so the folder create just made comes
+    back from the scan spelled differently from the typed name, and a name
+    comparison counted it as its own rival -- removed it, retried, and lost the
+    same way until the retries ran out. Returns True when the caller should
+    allocate again. Raises when the folder is no longer empty, because
+    something already wrote into it: it is kept and reported.
+    """
+    clash = [other for other in rivals if not same_entry(other, own)]
+    if not clash:
+        return False
+    try:
+        os.rmdir(own)
+    except OSError as exc:
+        raise die(f"Prefix clash between {own} and {clash[0]}; kept {own}, which is not empty") from exc
+    return True
 
 
 def compute_folder_stats(folder: Path) -> tuple[int, int]:
@@ -205,4 +240,4 @@ def compute_folder_stats(folder: Path) -> tuple[int, int]:
 
 def require_archive(base_path: Path) -> None:
     if not base_path.exists():
-        raise die(f"No archive at {base_path}", fix=f"{program()} init --path {base_path}")
+        raise die(f"No archive at {base_path}", fix=f"{program()} init --path {shlex.quote(str(base_path))}")

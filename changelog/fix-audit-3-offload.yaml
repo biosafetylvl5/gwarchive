@@ -1,0 +1,162 @@
+bug fix:
+  - title: "a remote spelled in another case was taken for remote storage, and offload deleted every local file"
+    description: |
+      The archive-as-remote guard compared text from `Path.resolve()`, which
+      hands back the spelling it was given. APFS is case-insensitive, so
+      `offload P1 --remote <archive path in lowercase> --no-compress --yes`
+      built a destination that WAS the source folder: rclone exited 0 with
+      nothing to copy, and offload deleted every local file believing it had
+      reached the remote. The `:local:` connection-string form slipped through
+      the same guard because it does not start with a slash.
+
+      The guard now strips `:local:` / `:local,param=value:` and walks the
+      remote's existing ancestors, refusing when any of them is
+      `os.path.samefile` to the archive root. That covers the other spelling,
+      a symlink to the archive, and anything inside it, and still exits 2
+      before any transfer.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/external.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a git step finishing after another shell offloaded the folder wrote a stale tombstone over it"
+    description: |
+      Both commands write the tombstone a second time, right after the git
+      step, from the copy read before it. The git step runs for minutes, and an
+      offload finishing in that window owns the folder: the write dropped its
+      `offloaded_at` and version index, so push reported a folder it never
+      copied as pushed, and the next push read it as a live empty folder.
+
+      The write is now skipped when the folder is offloaded, leaving the
+      other run's tombstone alone; push also re-checks after the prune, before
+      its final write, so a race in that window ends in the existing
+      "offloaded by another process" report instead of an overwrite.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "rclone printed its progress block to stdout when the environment asked for it"
+    description: |
+      `RCLONE_PROGRESS=true` in the environment made rclone write its progress
+      block to stdout, where `--json` documents and dry-run reports are read
+      byte for byte. Every rclone invocation now carries `--progress=false`:
+      a flag beats the environment variable.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/external.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a git config value that was not UTF-8 crashed every command that discovered repositories"
+    description: |
+      Git's output was decoded with `text=True` and no error handler, so a
+      value holding a byte such as `0xff` -- an old repository, a hand-edited
+      config -- raised `UnicodeDecodeError` out of `communicate()` during
+      repository discovery, before the command could do anything.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/external.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a symlink created while offload waited at the prompt was deleted without being uploaded"
+    description: |
+      The symlink/fifo/socket check ran only before the confirmation prompt.
+      A link made while that prompt waited was skipped by rclone under
+      `--no-compress` and then deleted along with everything else, so its
+      target was not what survived either.
+
+      The check now runs again beside the per-folder re-read, after the
+      prompt, and a folder holding one is skipped with a warning instead of
+      offloaded.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a symlink made during the git step was deleted without being uploaded"
+    description: |
+      The pre-delete snapshot recorded every lstat entry, links and special
+      files included, while rclone skips them. A symlink created during the
+      git step -- after the unsupported-member check -- was therefore in the
+      manifest, absent from the copy, and deleted along with the rest under a
+      `--no-compress` offload.
+
+      `snapshot_manifest` now records regular files and real directories only,
+      so anything else is never in the manifest and the delete step keeps and
+      reports it as changed.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/sync.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a relative local remote could name the archive itself"
+    description: |
+      rclone resolves a relative `:local:` path against the process's cwd, and
+      the archive-as-remote guard only looked at paths starting with a slash.
+      From inside the archive, `--remote :local:.` built a destination that WAS
+      the source folder: rclone exited 0 with nothing to copy and offload
+      deleted every local file believing it had been uploaded.
+
+      A `:local:` target that is not absolute is now resolved against the cwd,
+      so the samefile check sees it and exits 2 before any transfer.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/external.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

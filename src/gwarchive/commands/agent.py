@@ -17,6 +17,7 @@ wait behind resolving a profile.
 # shared dictionary keeps flagging them everywhere else.
 # cspell:ignore dryrun approv
 
+import os
 import shlex
 import shutil
 import textwrap
@@ -28,7 +29,7 @@ from rich.text import Text
 
 from gwarchive import agentconf, external, output
 from gwarchive.agentconf import ACCESS_NAME, USER_CONFIG_NAME, ConfigError
-from gwarchive.naming import CATEGORIES, TOMBSTONE_NAME, folder_prefix
+from gwarchive.naming import CATEGORIES, TOMBSTONE_NAME, folder_prefix, normalize_prefix
 from gwarchive.options import (
     AgentProfile,
     AgentSelector,
@@ -81,7 +82,7 @@ def _folder_for(selector: str | None, base_path: Path) -> tuple[Path, str]:
     """
     if selector:
         candidate = Path(selector).expanduser()
-        if candidate.is_dir():
+        if not normalize_prefix(selector) and candidate.is_dir():
             parts = parts_below(candidate.resolve(), base_path)
             if not parts:
                 raise die(f"{selector} is not inside the archive", code=2)
@@ -123,12 +124,39 @@ def _names_a_folder(parts: tuple[str, ...] | None) -> bool:
     )
 
 
+def _on_disk_name(directory: Path, name: str) -> str:
+    """The spelling the filesystem actually holds for `name` in `directory`.
+
+    macOS returns the case it was ASKED for from `resolve()`, so a selector
+    typed `P0001 ALPHA` built a Path the OS accepted and every string-keyed
+    lookup disagreed with: approvals are keyed by absolute path, so a
+    `revoked` folder read as `absent` -- a blank slate -- and launched, and
+    `{name}` carried the typo. Matched by inode, like `parts_below`, and left
+    alone when the directory cannot be listed.
+    """
+    target = directory / name
+    try:
+        stat = target.stat()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                try:
+                    if os.path.samestat(entry.stat(follow_symlinks=False), stat):
+                        return entry.name
+                except OSError:
+                    continue
+    except OSError:
+        return name
+    return name
+
+
 def _folder_from_parts(parts: tuple[str, ...], base_path: Path) -> tuple[Path, str]:
     """The archive folder those path components sit in, refusing anything else.
 
     Any two components under the root used to pass, so `Project/scratch/y` and
     `.gwarchive-cache/x/y` both resolved to a "folder" with `{id}` set to a
     directory name. A folder here is a NUMBERED folder; nothing else is one.
+    The name is taken from the directory entry rather than from what was
+    typed; see `_on_disk_name`.
     """
     if not _names_a_folder(parts):
         raise die(
@@ -136,7 +164,29 @@ def _folder_from_parts(parts: tuple[str, ...], base_path: Path) -> tuple[Path, s
             code=2,
             fix=f"name one: {program()} agent P0104",
         )
-    return base_path / parts[0] / parts[1], parts[0]
+    category = base_path / parts[0]
+    return category / _on_disk_name(category, parts[1]), parts[0]
+
+
+def _inside_a_folder(path: Path, base_path: Path) -> bool:
+    """True when a lexical ANCESTOR of `path` is a folder or is inside one.
+
+    `parts_below` matches by inode and stat follows symlinks, so a folder
+    holding `vendor -> <archive root>` made the share text
+    `<folder>/vendor/Project/P0002 Beta` walk up to the root and look like a
+    plain folder two components below it. Judged by inode, a real folder has
+    no ancestor below the root except its category; one that does walked
+    through a symlink, whatever its components are spelled. Counting the
+    components rather than testing `_names_a_folder` also catches a category
+    typed in the wrong case, which the string comparison let through.
+    """
+    for ancestor in path.parents:
+        parts = parts_below(ancestor, base_path)
+        if parts is None:
+            return False
+        if len(parts) >= 2:
+            return True
+    return False
 
 
 def _shared_paths(selectors: list[str] | None, base_path: Path) -> list[str]:
@@ -151,7 +201,7 @@ def _shared_paths(selectors: list[str] | None, base_path: Path) -> list[str]:
     out = []
     for selector in selectors or []:
         candidate = Path(selector).expanduser()
-        if candidate.is_dir():
+        if not normalize_prefix(selector) and candidate.is_dir():
             # A path, as the folder selector already accepts -- but it has to
             # be ABSOLUTE and it has to name a FOLDER. Decided rather than
             # left open: the value of this vocabulary is that a grant is a
@@ -172,20 +222,29 @@ def _shared_paths(selectors: list[str] | None, base_path: Path) -> list[str]:
                     code=2,
                     fix="name it by prefix, or give the path in full",
                 )
-            parts = parts_below(candidate.resolve(), base_path)
+            # abspath, never resolve: a symlink inside a folder resolves to
+            # whatever it points at NOW, so `data -> ../P0002 Beta` approves
+            # as a share of P0002 and then, repointed at P0003 with the text
+            # unchanged, still approves `ok` while granting P0003. Judged by
+            # its spelling, the share names something inside P0001 and is
+            # refused -- which is also what makes two components the whole
+            # rule: anything deeper is a folder's CONTENTS, not a folder.
+            lexical = Path(os.path.abspath(candidate))
+            parts = parts_below(lexical, base_path)
             if parts is None:
                 raise die(
                     f"cannot share {selector}: it is outside the archive",
                     code=2,
                     fix="shares name folders in the archive; copy what the agent needs into one",
                 )
-            if not _names_a_folder(parts):
+            if len(parts) != 2 or not _names_a_folder(parts) or _inside_a_folder(lexical, base_path):
                 raise die(
-                    f"cannot share {selector}: that is the archive itself or a category, not a folder in it",
+                    f"cannot share {selector}: that is the archive itself, a category, or something "
+                    "inside a folder, not a folder in it",
                     code=2,
                     fix="shares name one numbered folder, so the grant is something you can audit",
                 )
-            found: Path | None = candidate.resolve()
+            found: Path | None = _folder_from_parts(parts, base_path)[0]
         else:
             # quiet: resolve_prefix prints its own miss, and a second message
             # made one typo report the same failure twice in different words
@@ -199,7 +258,7 @@ def _shared_paths(selectors: list[str] | None, base_path: Path) -> list[str]:
             raise die(
                 f"cannot share {found.name}: it is offloaded",
                 code=2,
-                fix=f"{program()} restore {folder_prefix(found.name) or found.name}",
+                fix=f"{program()} restore {shlex.quote(folder_prefix(found.name) or found.name)}",
             )
         out.append(str(found.absolute()))
     return out
@@ -256,7 +315,7 @@ def agent(
         raise die(
             f"{folder.name} is offloaded; its files are on the remote",
             code=2,
-            fix=f"{program()} restore {folder_prefix(folder.name) or folder.name}",
+            fix=f"{program()} restore {shlex.quote(folder_prefix(folder.name) or folder.name)}",
         )
 
     # One read of the folder config, carried from here on. Re-reading it per
@@ -282,6 +341,12 @@ def agent(
         # Never ours and never approved: there is nothing to approve.
         approval = "absent"
 
+    # Quoted here because both hints below are commands the user pastes, and
+    # the selector is whatever they typed. The leading space rides along so the
+    # hint needs no `.replace` over the quoted value, which would eat a double
+    # space inside it.
+    who = f" {shlex.quote(selector)}" if selector else ""
+
     if approve:
         # Deliberately AFTER the refusals above: approving used to run first,
         # so it would happily record a symlinked, corrupt, foreign or
@@ -297,7 +362,7 @@ def agent(
             raise die(
                 "--approve cannot be combined with --dry-run or --json",
                 code=2,
-                fix=f"{program()} agent {selector or ''} --show   # then --approve".replace("  ", " "),
+                fix=f"{program()} agent{who} --show   # then --approve",
             )
         # `output.QUIET`, not a from-import: the root callback writes that
         # module global at runtime, so a name bound at import time is the
@@ -309,6 +374,10 @@ def agent(
             # mechanism exists to prevent.
             raise die("--approve cannot be combined with --quiet", code=2)
         _print_config(text)
+        # The human answers here, after reading it and BEFORE it is recorded:
+        # an agent can rewrite the file between --show and --approve, so
+        # printing on the way to recording approved contents nobody saw.
+        typer.confirm(f"Approve {ACCESS_NAME} in {folder.name}?", err=True, abort=True)
         agentconf.approve(folder, text)
         ok(f"Approved {ACCESS_NAME} in {folder.name}")
         return
@@ -328,7 +397,7 @@ def agent(
         raise die(
             reason,
             code=2,
-            fix=f"{program()} agent {selector or ''} --show   # then --approve".replace("  ", " "),
+            fix=f"{program()} agent{who} --show   # then --approve",
         )
 
     user_state, user_data = agentconf.read_user_config()
@@ -420,18 +489,52 @@ def agent(
     # ones that survived them: a view built earlier would describe a launch
     # that is not going to happen.
     grant_view = _grant_view(chosen, resolution)
-    # Resolve to an absolute path HERE, in the cwd we were launched from, and
-    # hand that to run_agent. Resolving by bare name and letting exec search
-    # again is a hole: run_agent chdirs into the folder first, so a relative
-    # PATH entry -- `bin`, `./node_modules/.bin`, an empty element -- would
-    # then resolve inside the agent-writable folder, and a planted binary wins.
-    resolved = shutil.which(argv[0])
+    # A command that names a directory is a path, and here it has to be an
+    # absolute one: `./tool` means "wherever I am standing", and once
+    # run_agent has chdir'd into the folder that is a place the agent writes.
+    if os.path.dirname(argv[0]) and not os.path.isabs(argv[0]):
+        raise die(
+            f"command {argv[0]!r} is a relative path, which would be looked for inside the folder",
+            code=2,
+            fix=f"give an absolute path, or a bare name found on PATH, in {agentconf.user_config_path()}",
+        )
+    # Search ONLY absolute PATH entries that are outside the archive. A bare
+    # name would otherwise be looked up again by exec after run_agent chdirs
+    # into the folder, where a planted binary wins; `which()` returns the
+    # entry that matched, so a relative one -- `bin`, `.`, an empty element --
+    # would be handed back pointing inside that folder for us to resolve; and
+    # an ABSOLUTE one can be inside it too, because `uv run`, a venv or direnv
+    # put `<folder>/.venv/bin` at the front, in a directory the agent writes.
+    raw_path = os.environ.get("PATH")
+    search = [
+        entry
+        for entry in (raw_path or "").split(os.pathsep)
+        if os.path.isabs(entry)
+        # Both spellings, because a symlinked `<folder>/.venv` resolves
+        # outside and the realpath alone would keep the entry that stands
+        # inside. realpath rather than resolve(): a symlink loop raises
+        # RuntimeError from the latter on 3.11 and 3.12.
+        and all(
+            parts_below(Path(spelling), base_path) is None
+            for spelling in (os.path.abspath(entry), os.path.realpath(entry))
+        )
+    ]
+    resolved = None
+    if search or os.path.isabs(argv[0]):
+        # An absolute argv[0] is checked directly and never consults `path`,
+        # so it still resolves when there is no absolute entry to search. An
+        # empty search would be split back into one relative entry instead.
+        resolved = shutil.which(argv[0], path=os.pathsep.join(search))
     if resolved is not None:
-        # which() returns the PATH entry that matched, so a relative entry --
-        # `bin`, `.`, an empty element -- comes back relative, and run_agent
-        # chdirs into the folder before exec. Resolving against the CURRENT
-        # directory here is what makes the earlier fix actually hold.
-        resolved = str(Path(resolved).resolve())
+        # The binary itself can be a symlink into the archive, and an absolute
+        # argv[0] is never filtered -- only the path entries are.
+        resolved = os.path.realpath(resolved)
+        if parts_below(Path(resolved), base_path) is not None:
+            raise die(
+                f"{argv[0]} resolves inside the archive",
+                code=2,
+                fix=f"install it outside the archive, or fix 'command' in {agentconf.user_config_path()}",
+            )
     if resolved is None:
         raise die(
             f"{argv[0]} is not on your PATH",
@@ -467,7 +570,18 @@ def agent(
     # because by default this replaces the process and nothing below it runs:
     # with `exec`, the typer.Exit is unreachable, and it is only reached by a
     # profile that set `exec = false`, which wants its exit code honoured.
-    raise typer.Exit(external.run_agent(argv, environment, folder, chosen.replace_process))
+    launch_env = dict(environment)
+    # The child starts in the folder, so an unfiltered PATH lets its own
+    # `#!/usr/bin/env sh` wrappers resolve `sh` from a `bin`, `.` or in-archive
+    # entry -- the planted binary this command just refused to launch. A
+    # profile that sets PATH itself is trusted: it is an executable key and
+    # names what runs. Kept out of `environment`, which --json prints as the
+    # profile's own env.
+    # An empty filtered PATH -- or none at all when PATH was unset -- would
+    # search the cwd -- the folder -- after run_agent chdirs, which is exactly
+    # what this filter exists to stop.
+    launch_env.setdefault("PATH", os.pathsep.join(search) or os.defpath)
+    raise typer.Exit(external.run_agent(argv, launch_env, folder, chosen.replace_process))
 
 
 # ---------------------------------------------------------------------------
@@ -834,24 +948,14 @@ def _approvals_forget(selector: str, *, dry_run: bool, as_json: bool) -> None:
     purpose" -- and nothing else offers one.
     """
     folder = Path(selector).expanduser()
-    if dry_run:
-        # The same two keys `agentconf.forget` matches: what `approve` wrote
-        # (the resolved path) and the path exactly as given, for a record whose
-        # path no longer resolves to itself.
-        stored = agentconf.read_approvals().keys()
-        found = bool({str(folder.resolve()), str(folder)} & stored)
-        if not as_json:
-            if found:
-                note(f"Would forget the approval for {folder}")
-            else:
-                note(f"No approval recorded for {folder}")
-    else:
-        found = agentconf.forget(folder)
-        if not as_json:
-            if found:
-                ok(f"Forgot the approval for {folder}")
-            else:
-                note(f"No approval recorded for {folder}")
+    found = agentconf.forget(folder, dry_run=dry_run)
+    if not as_json:
+        if not found:
+            note(f"No approval recorded for {folder}")
+        elif dry_run:
+            note(f"Would forget the approval for {folder}")
+        else:
+            ok(f"Forgot the approval for {folder}")
     if as_json:
         emit_json({"folder": str(folder), "forgotten": found and not dry_run, "dry_run": dry_run})
 

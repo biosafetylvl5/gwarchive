@@ -4,6 +4,7 @@ find exits 1 on no match so it composes like grep. Both assert through --json
 in the suite rather than against rendered box drawing."""
 
 import re
+import shlex
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated
@@ -37,6 +38,7 @@ from gwarchive.output import (
     warn,
 )
 from gwarchive.paths import (
+    category_dirs,
     display,
     iter_archive_folders,
     require_archive,
@@ -68,7 +70,10 @@ def list_folders(
         if as_json:
             emit_json([])
             raise typer.Exit(1)
-        raise die(f"No {category_name} directory at {base_path}", fix=f"{program()} init --path {base_path}")
+        raise die(
+            f"No {category_name} directory at {base_path}",
+            fix=f"{program()} init --path {shlex.quote(str(base_path))}",
+        )
 
     rows: list[dict[str, object]] = []
     for _, item in iter_archive_folders(base_path, category_name):
@@ -129,19 +134,15 @@ def find_folders(
     if depth is not None:
         recursive = True
 
-    searched = [CATEGORIES[category]] if category else list(CATEGORIES.values())
-
     hits: list[tuple[str, Path]] = []
-    for cat in searched:
-        cat_path = base_path / cat
-        if not cat_path.exists():
-            continue
-        for item in sorted(cat_path.rglob("*"), key=lambda p: str(p)):
+    for cat, cat_path in category_dirs(base_path, CATEGORIES[category] if category else None):
+        # iterdir unless asked: rglob walks every file under the whole category,
+        # so a plain search paid for the tree it then threw away.
+        walk = cat_path.rglob("*") if recursive else cat_path.iterdir()
+        for item in sorted(walk, key=lambda p: str(p)):
             if item.is_dir() is False and not files:
                 continue
             relative_depth = len(item.relative_to(cat_path).parts)
-            if not recursive and relative_depth > 1:
-                continue
             if depth is not None and relative_depth > depth:
                 continue
             if matches_pattern(item.name, pattern, exact):
@@ -168,7 +169,7 @@ def find_folders(
                     "prefix": folder_prefix(item.name),
                     "name": item.name,
                     "path": display(item, base_path),
-                    "modified": datetime.fromtimestamp(item.stat().st_mtime).strftime("%Y-%m-%d"),
+                    "modified": datetime.fromtimestamp(item.lstat().st_mtime).strftime("%Y-%m-%d"),
                 }
                 for cat, item in kept
             ]
@@ -190,7 +191,7 @@ def find_folders(
     for cat, item in kept:
         cell = Text(display(item, base_path))
         cell.highlight_regex(re.escape(pattern), style=f"bold {STYLES['accent']}")
-        modified = datetime.fromtimestamp(item.stat().st_mtime).strftime("%Y-%m-%d")
+        modified = datetime.fromtimestamp(item.lstat().st_mtime).strftime("%Y-%m-%d")
         table.add_row(Text(folder_prefix(item.name) or "-"), Text(cat), cell, Text(modified))
 
     console.print(table)

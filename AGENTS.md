@@ -47,8 +47,9 @@ the whole tree, because the repo root holds a private `.gwarchive-offload.json`.
 Keep it in step with the tree: a test that reads a new repo file needs that file
 listed, and a listed path that no longer exists fails evaluation outright, so
 `nix run github:biosafetylvl5/gwarchive` breaks. Deleting `docs/` did exactly
-that. No CI job runs nix, so run `nix build` after adding, moving or deleting
-anything at the top level.
+that. `nix.yaml` runs `nix build` in CI on every push and pull request, and
+running it locally after adding, moving or deleting anything at the top level
+catches it before you push.
 
 ## The two rules
 
@@ -78,7 +79,7 @@ imports with `ast`; a text search misfires on strings like `naming.py`'s
 | `clock`    | `today`, `now_stamp`, `archive_stamp`                           |
 | `external` | `run_rclone`, `run_zstd`, `run_pokeget`, `run_git`, `run_agent` |
 | `forge`    | `request`                                                       |
-| `tarball`  | `pick_codec`, `create_archive`                                  |
+| `tarball`  | `pick_codec`, `create_archive`, `_vet_member`, `_FD_WALK`       |
 
 Write `tarball.pick_codec()`, not `from gwarchive.tarball import pick_codec`: a
 from-import binds the real function, and the test double never reaches it.
@@ -88,7 +89,7 @@ module resolve through its globals, so they need nothing.
 table omits — **add a new test double, add it there.**
 
 The failure is silent: CI has no zstd, so a bypassed `pick_codec` patch still
-returns `"tar.gz"` and all 23 `gzip_codec` tests pass with their seam dead.
+returns `"tar.gz"` and every `gzip_codec` test passes with its seam dead.
 
 ## Conventions
 
@@ -117,7 +118,7 @@ returns `"tar.gz"` and all 23 `gzip_codec` tests pass with their seam dead.
   cannot delete local files. The reasoning is in `commands/upload.py`.
 - **`pull` and `restore` share one body**: they drifted apart once, and three of
   four differences were bugs.
-- **`clock.py` is 12 lines and stays its own module.** It is a seam; merged into
+- **`clock.py` stays its own module.** It is a seam; merged into
   `naming`, rule 2 would cover a module everything from-imports.
 - **`.ruff.toml` is standalone**, and a `[tool.ruff]` table in pyproject would
   be ignored silently; see the comment in `pyproject.toml`.
@@ -149,10 +150,12 @@ compressed:     nas:archive/Project/P0001 Alpha.20260909-101530.tar.zst
 `offload` writes its tombstone **before** deleting, so an interruption reads as
 offloaded-with-leftovers rather than a silently emptied folder.
 
-Extraction vets every member rather than trusting `tarfile`'s `filter="data"`:
-that landed in 3.12 and was backported to 3.11.4, while the floor is 3.11.0 — so
-the vulnerable range is exactly the range nothing exercises. Hence the `3.11.0`
-leg in `tests.yaml`.
+Extraction vets every member, then writes it through directory fds opened with
+`O_NOFOLLOW` rather than by path: a vetted path can be redirected by a symlink
+swapped in before the write, and `tarfile`'s `filter="data"` has the same race.
+Windows has no `dir_fd`, so there `_write_by_path` falls back to that filter;
+`test_without_dir_fd_the_cli_imports_and_extracts_by_path` simulates it, since
+no CI leg runs Windows.
 
 ### Git server
 
@@ -210,11 +213,13 @@ our declarative keys is `foreign` and treated as absent: the name is ordinary
 and unreserved, so another tool's file must not break the command.
 
 **`.access.toml` is deliberately outside the `.gwarchive-*` namespace.**
-Members of that namespace are stripped by three independent mechanisms —
-`RCLONE_EXCLUDES`, the tar member filter, and the staging walk — and this file
-is meant to travel with its folder. `tests/test_agent_roundtrip.py` has one
-test per mechanism. Renaming it into that namespace would silently stop it
-syncing, and only on someone else's machine.
+Members of that namespace are dropped from the loose-file path by
+`RCLONE_EXCLUDES` and from the compressed path by the tar member filter,
+refused again on extraction, and skipped by the offload snapshot and delete
+walks in `sync.py`. This file is meant to travel with its folder;
+`tests/test_agent_roundtrip.py` covers both transfer paths. Renaming it into
+that namespace would silently stop it syncing, and only on someone else's
+machine.
 
 Because it travels, it may have been written elsewhere, so **approvals are not
 optional**. States are `absent` / `unapproved` / `stale` / `revoked` / `ok`.
@@ -225,17 +230,22 @@ lives outside the archive, or it would be writable by what it constrains and
 would sync.
 
 **A record is pruned only when its FOLDER is gone, never when its config is.**
-The store is keyed by absolute path, so a deleted folder and the old name of a
-moved one leave records behind; `agentconf.prune(root)` drops those and
-`agentconf.forget(folder)` drops one on request. "No `.access.toml`" is not a
-reason, twice over: an offloaded folder has had its config removed and
-`g pull` brings it back, and a record without a config is `revoked` — drop
-the record and the refusal becomes `absent`, which launches. `prune` also
+The store is keyed by absolute path, so a deleted folder leaves a record
+behind. A MOVED folder carries its record with it: `relocate_approval` runs
+after a real `mv`, `rename` or `oldify` (never on a dry run or a copy), because
+leaving the record behind turns an approved folder -- and a `revoked` one,
+which is a refusal -- into `absent`. `agentconf.prune(root)` drops records
+whose folder is gone and `agentconf.forget(folder)` drops one on request;
+`g approvals --prune` and `g approvals --forget` are what call them. "No
+`.access.toml`" is not a reason, twice over: an offloaded folder has had its
+config removed and `g pull` brings it back, and a record without a config is
+`revoked` — drop the record and the refusal becomes `absent`, which launches.
+`prune` also
 refuses a root that is missing or EMPTY, because an unmounted archive looks
 like one whose every folder was deleted. Neither may run on the launch path:
 both clear the record that was about to refuse. `list_approvals` classifies
 each record (`live` / `offloaded` / `revoked` / `gone` / `unknown`) and only
-`gone` is prunable. No command calls these yet.
+`gone` is prunable.
 
 **`.access.toml` is opened once, and everything is asked of that descriptor**
 (`_read_access_file`): `O_NOFOLLOW` refuses a symlink in the open itself,
@@ -268,10 +278,20 @@ Three rules the command keeps, each of which has already been broken once:
   approving something nobody saw.
 - **Every refusal happens before the exec**, cheapest first, because
   `run_agent` replaces the process and nothing after it runs.
-- **Resolve the binary to an ABSOLUTE path before handing it over.**
-  `run_agent` chdirs into the folder, so a bare name — or a relative result
-  from `shutil.which`, which returns the PATH entry that matched — re-resolves
-  inside a directory the agent can write.
+- **Resolve the binary to an ABSOLUTE path before handing it over**, and
+  search only absolute `PATH` entries. `run_agent` chdirs into the folder, so
+  a bare name re-resolves inside a directory the agent can write; and
+  `shutil.which` returns the PATH entry that matched, so a relative one —
+  `bin`, `.`, an empty element — resolves against a cwd that is the folder
+  itself whenever `g agent` is run from inside it. Absolute entries inside the
+  archive are dropped too, matched BOTH as spelled and after resolution, so a
+  symlinked `<folder>/.venv/bin` pointing outside is dropped as well —
+  `uv run` or a venv puts it first — and `realpath` is used rather than
+  `resolve()`, which raises on a symlink loop under 3.11 and 3.12. The child
+  gets that filtered PATH unless the profile sets its own, falling back to
+  `os.defpath` when nothing survives, so its `#!/usr/bin/env` lookups cannot
+  land in the folder either. A binary that itself resolves inside the archive
+  is refused, as is a `command` that is its own relative path (`./tool`).
 
 `gwarchive` is deliberately absent from `allowedPackages`: it resolves
 `GWARCHIVE_BASE` first, so every scanning command dies inside the sandbox.
@@ -280,11 +300,15 @@ is a symlink, so declaring it grants nothing.
 
 Three questions this feature left open, now decided:
 
-- **`--with` takes a path, but it must be inside the archive.** A path is
+- **`--with` takes a path, but it must name ONE folder.** A path is
   accepted because the folder selector already takes one and the inconsistency
-  was just a worse error message. It is bounded to the archive because the
-  value of this vocabulary is that a grant is a folder somebody can name and
-  audit, and `--with /` would end that quietly.
+  was just a worse error message. It must be inside the archive, exactly two
+  components below the root — a category and a numbered folder — with no
+  syntactic ancestor that is itself a folder or inside one. Judged by inode,
+  that second half matters because `parts_below` follows symlinks: a folder
+  holding `vendor -> <archive root>` made `<folder>/vendor/Project/P0002`
+  read as a plain folder, and the check counts components rather than matching
+  the category by string, so a category typed in another case is caught too.
 - **No per-profile `cwd`.** A profile could name where to start the agent, but
   that decouples where it runs from what was granted, and those being the same
   thing is the point. `{folder}` covers what is in sight; nothing has wanted

@@ -28,7 +28,7 @@ CATEGORIES = {
 
 
 CATEGORY_LETTERS = "".join(CATEGORIES)
-# The directory names, as a set: four places test membership against them.
+# The directory names, as a set: two places test membership against them.
 CATEGORY_NAMES = frozenset(CATEGORIES.values())
 # Upper-cased, so a category name resolves back to its letter in any casing.
 CATEGORY_BY_NAME = {name.upper(): letter for letter, name in CATEGORIES.items()}
@@ -43,6 +43,13 @@ MAX_SUBNUMBER = 99
 # a remote. Its presence with a non-null ``offloaded_at`` makes the folder a
 # tombstone: the name and prefix stay, the bytes live on the remote.
 TOMBSTONE_NAME = ".gwarchive-offload.json"
+# The namespace prefix itself, in one place: ``_reserved_member`` matches it and
+# ``external.RCLONE_EXCLUDES`` builds its two globs from it.
+RESERVED_PREFIX = ".gwarchive-"
+# ``_reserved_member`` folds a member name's case before comparing, so both
+# patterns must already be lowercase -- an upper-case one would match nothing.
+assert TOMBSTONE_NAME.casefold() == TOMBSTONE_NAME
+assert RESERVED_PREFIX.casefold() == RESERVED_PREFIX
 
 
 # A prefix on its own, in any width it is accepted in: P1, p01, P0001
@@ -94,6 +101,12 @@ def rename_preserving_prefix(name: str, new_descriptor: str) -> str:
     match = OLD_RE.match(name)
     if match:
         return f"{match.group(1)}-{match.group(2)}{match.group(3)}-{new_descriptor}"
+    # A subfolder keeps its number too. Without this branch `mv P0001.01 Notes
+    # "Meeting notes"` dropped both halves of the name, and the next mksub
+    # handed `.01` out a second time.
+    match = SUBFOLDER_RE.match(name)
+    if match:
+        return f"{match.group(1)}.{match.group(2)} {new_descriptor}"
     prefix = folder_prefix(name)
     return f"{prefix} {new_descriptor}" if prefix else new_descriptor
 
@@ -105,12 +118,18 @@ def name_problem(text: str, *, path: bool = False) -> str | None:
     ``create P "a/b"`` made ``P0001 a`` with a ``b`` inside. ``path=True`` is
     for a literal destination, where separators are the point.
 
+    An empty or whitespace-only descriptor is refused: ``create P ""`` made a
+    folder literally called ``P0002 `` -- a trailing space nothing can see, and
+    the name it was given to add is missing.
+
     Control characters are refused everywhere, and not for looks. A newline
     ends FOLDER_RE's ``.``, so ``P0003 x<LF>y`` stopped parsing as a folder,
     allocation stopped seeing P0003, and the next create was handed P0003
     again. ESC and BEL would replay into every listing and terminal title.
     """
     separators = frozenset(filter(None, ("/", os.sep, os.altsep)))
+    if not path and not text.strip():
+        return "is empty"
     if not path and not separators.isdisjoint(text):
         return "contains a path separator, which would split it into nested folders"
     if any(unicodedata.category(ch) == "Cc" for ch in text):
@@ -138,11 +157,17 @@ def _reserved_member(name: str) -> bool:
 
     The one definition of the rule, and per-component rather than per-leaf on
     purpose -- ``.gwarchive-cache/junk`` has an innocent leaf name. See
-    AGENTS.md, "Agents", for the three independent mechanisms that strip this
-    namespace. Applied on the way in *and* out: an archive may not be one we
+    AGENTS.md, "Agents", for the mechanisms that strip this namespace.
+    Applied on the way in *and* out: an archive may not be one we
     wrote. ``_reserved_path`` takes a path.
+
+    Folded first, because the filesystems this writes to are not all
+    case-sensitive: on a default APFS volume ``.GWARCHIVE-cache/`` IS
+    ``.gwarchive-cache/``, so a case-sensitive check let a member walk straight
+    over the tombstone it was meant to protect.
     """
-    return name == TOMBSTONE_NAME or name.startswith(".gwarchive-")
+    name = name.casefold()
+    return name == TOMBSTONE_NAME or name.startswith(RESERVED_PREFIX)
 
 
 def _reserved_path(path: Path, root: Path) -> bool:

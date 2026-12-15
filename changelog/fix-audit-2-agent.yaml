@@ -1,0 +1,76 @@
+bug fix:
+  - title: "agent launches a planted binary from an absolute PATH entry inside the folder"
+    description: |
+      The search dropped relative PATH entries, so a `bin` or `.` element
+      could no longer resolve against the folder that `run_agent` chdirs
+      into. An ABSOLUTE one still could: `uv run`, a venv or direnv
+      put `<folder>/.venv/bin` at the front of PATH, in a directory the
+      agent about to launch can write, so a binary planted there won and was
+      executed as the user, outside the sandbox.
+
+      A PATH entry that resolves inside the archive is now dropped as well as
+      a relative one. The half that made the filter worth anything: the child
+      is handed the filtered PATH too, because it starts in the folder and
+      would otherwise resolve the `sh` of its own `#!/usr/bin/env sh` wrappers
+      from a `bin`, `.` or in-archive entry. A profile that sets PATH itself
+      keeps it, since `env` is an executable key.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a path selector typed in another case bypassed the approval record"
+    description: |
+      On a case-insensitive filesystem `resolve()` returns the case it was
+      asked for, so `g agent ".../Project/P0001 ALPHA"` resolved to a Path the
+      OS accepted and every string-keyed lookup disagreed with. Approvals are
+      keyed by absolute path: a folder whose config had been deleted read as
+      `absent` instead of `revoked`, which is a blank slate, so it launched --
+      and `{name}` carried the typo into argv and the environment.
+
+      The folder name now comes from the directory entry whose inode matches,
+      so the on-disk spelling is used everywhere downstream.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a symlinked ancestor let a share name something inside a folder"
+    description: |
+      A share is judged by its spelling, so `share_rw = [".../P0001
+      Alpha/data"]` is refused as a folder's contents rather than followed to
+      whatever `data` points at now. That rule could still be walked around
+      from above: with `P0001 Alpha/vendor -> <archive root>`, the text
+      `.../P0001 Alpha/vendor/Project/P0002 Beta` was matched by inode and
+      looked like a folder two components below the root, so it approved and
+      reached argv. Any lexical ancestor that names a folder now refuses the
+      share with the same message.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

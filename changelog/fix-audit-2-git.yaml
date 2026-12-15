@@ -1,0 +1,188 @@
+bug fix:
+  - title: "a worktree-scoped clean filter no longer runs during pre-flight"
+    description: |
+      `_read_config` counted a config key as the repository's own only when git
+      reported scope `local`. With `extensions.worktreeConfig` set, a value
+      written by `git config --worktree` reports scope `worktree`, so it was
+      filed with the user's own settings and left armed: the repository's
+      `filter.<driver>.clean` ran during `git status` in pre-flight, `--dry-run`
+      included, and a worktree-scoped `core.sshCommand` counted as the user
+      bringing their own ssh.
+
+      Both scopes are the repository's now, since both are files inside it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a repository can no longer name the program git lfs runs to upload"
+    description: |
+      `untrusted_overrides` disarmed the clean filters a repository defined, and
+      the local commands carried it -- but `_push` and `_lfs_push` reached
+      `external.run_git` directly, with only the stall options. A repository
+      holding `lfs.customtransfer.<name>.path` and
+      `lfs.standalonetransferagent=<name>` therefore made git-lfs execute a
+      program of its choosing, as the user, on every push and offload.
+
+      Both pushes now carry the overrides, which reset
+      `lfs.standalonetransferagent` and blank the path of every transfer agent
+      the repository defined.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a repository can no longer redirect the address git talks to"
+    description: |
+      `url.<base>.insteadOf` and `url.<base>.pushInsteadOf` in the repository's
+      own config rewrite the URL git is handed, and nothing refused them:
+      `ls-remote`, `push` and the read-back all reached whatever the repository
+      named, so `offload` could trust a copy on a server it never contacted --
+      and delete a folder whose real copy is somewhere else.
+
+      Pre-flight now refuses a repository whose local config sets any `url.*`
+      key, naming the key and the command that removes it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a failed git status is reported, not read as a clean worktree"
+    description: |
+      `_status` looked only at `git status`'s stdout. A repository that set
+      `filter.<driver>.required=true` for a driver `untrusted_overrides` had
+      blanked made status exit 128 with nothing on stdout, so the worktree read
+      as clean: `--wip` silently left the changes behind and the push claimed
+      success.
+
+      A nonzero status now sets the repository's error, with what git said.
+      The overrides also pass `filter.<driver>.required=false` for each driver
+      they disarm, so the repository cannot use its own required flag to
+      silence status in the first place.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "the fetch hint quotes the branch name it suggests"
+    description: |
+      The way forward for an unknown ref was printed as
+      `git ... fetch <url> <branch>` with the branch name as it is, and a branch
+      name is the repository's to choose: `git check-ref-format` accepts
+      `x;touch$IFS/tmp/pwn`, which the shell then ran as a second command when
+      the hint was pasted. Both the URL and the short ref are quoted now, so
+      the line does one thing whatever the name holds.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a gitattributes that is not a plain file no longer stalls the run"
+    description: |
+      `_lfs_used` read each tracked `.gitattributes` with `read_text`, which
+      blocks forever on a FIFO and never finishes on a symlink to `/dev/zero`.
+      Both are files an archive folder may hold, so `push` and `offload` could
+      hang with no output and no way forward.
+
+      The check now skips anything that is a symlink or not a regular file.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a leftover plain directory no longer makes a repository look like a copy"
+    description: |
+      The copy check read `git config` in the directory the server recorded the
+      repository at. `git config` walks up, so when that path was a plain
+      directory -- an `app/` left behind when the repository moved to the folder
+      root -- the answer came from the enclosing repository's own
+      `.git/config`: it held the very stored name being looked for, and the push
+      was refused as "this looks like a copy" of itself.
+
+      The check now requires a `.git` in that directory, which is what a real
+      copy (a `cp -r`) always has.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a tagging request that never answered no longer leaves the new repository behind"
+    description: |
+      When creating a repository, the topics request was the one step whose
+      failure was cleaned up: any status other than 200 or 204 deleted the
+      repository it had just made, because an untagged repository is refused by
+      every later run and only a manual delete clears it. A timeout or a reset
+      raised `ForgeError` instead of returning a status, so it skipped that
+      cleanup and left the orphan in place.
+
+      A failed request now travels the same path as a bad status: the repository
+      is deleted, and the error names what the server said.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/forge.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

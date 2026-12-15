@@ -1,12 +1,13 @@
 # `nix build`, which until now nothing ran.
 #
-# AGENTS.md has said "No CI job runs nix, so run `nix build` after adding,
-# moving or deleting anything at the top level" since the flake grew its
-# allowlist. That instruction is correct and was not enough: the build was
-# broken for weeks and nothing reported it, because the only thing that runs
-# the suite with the Nix store on PATH was the one thing nobody runs
-# automatically. It took a `darwin-rebuild switch` failing on a machine that
-# consumes this flake to notice.
+# AGENTS.md used to say "No CI job runs nix, so run `nix build` after adding,
+# moving or deleting anything at the top level" -- the wording it carried from
+# when the flake grew its allowlist until this file landed. That instruction
+# was correct and was not enough: the build was broken for weeks and nothing
+# reported it, because the only thing that runs the suite with the Nix store on
+# PATH was the one thing nobody runs automatically. It took a
+# `darwin-rebuild switch` failing on a machine that consumes this flake to
+# notice.
 #
 # The repo prefers a pytest check to a CI check, for the good reason that
 # pytest runs everywhere. This is one of the cases where that is not

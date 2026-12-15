@@ -5,6 +5,7 @@ Fixtures live in conftest.py.
 
 from pathlib import Path
 
+import pytest
 from conftest import run
 
 import gwarchive
@@ -50,3 +51,21 @@ def test_list_function_is_not_named_list() -> None:
     # the builtin list" but meant "is not a class", which is true of every
     # function and said nothing about shadowing.
     assert browse.list_folders.__name__ == "list_folders"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("rename", "Q1", "x"),
+        ("mksub", "Q1", "x"),
+        ("cd", "Q1"),
+    ],
+)
+def test_an_invalid_prefix_is_invalid_input(archive: Path, args: tuple[str, ...]) -> None:
+    """'Not a valid prefix' exited 1, though AGENTS.md says invalid input
+    exits 2; the shell wrapper only checks for a non-zero status.
+    """
+    result = run(*args, "--path", archive)
+    assert result.exit_code == 2
+    assert "Not a valid prefix" in result.stderr
+    assert result.stdout.strip() == ""

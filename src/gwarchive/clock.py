@@ -1,6 +1,6 @@
 """Timestamps. Small on purpose.
 
-This is one of three SEAM modules (with `external` and `tarball`): it wraps
+This is one of four SEAM modules (with `external`, `forge` and `tarball`): it wraps
 non-determinism, so tests monkeypatch it. Callers must import the MODULE and
 write `clock.archive_stamp()`, never `from gwarchive.clock import
 archive_stamp` -- a from-import binds the real function at import time and the

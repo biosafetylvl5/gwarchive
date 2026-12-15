@@ -1,0 +1,122 @@
+bug fix:
+  - title: "rclone settings in the environment let offload delete files that were never uploaded"
+    description: |
+      rclone takes defaults for its flags from `RCLONE_*` environment
+      variables. `RCLONE_DRY_RUN=true` turned every copy into a no-op that
+      still exited 0, and filter or skip settings such as `RCLONE_MAX_AGE`
+      or `RCLONE_INCLUDE` silently omitted files; offload then deleted the
+      local originals believing they had been copied.
+
+      Every rclone invocation now passes `--dry-run=false` and removes the
+      dry-run, filter, files-from, compare-dest, one-file-system and
+      age/size/depth skip variables from the child environment before
+      starting it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/external.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a remote path with dot-dot through a missing directory still named the archive"
+    description: |
+      The archive-as-remote guard probed only ancestors that exist, so a path
+      such as `<archive>/../missing/../<archive name>` matched nothing while
+      rclone cleaned it lexically into the archive root. Offload then copied
+      onto itself, exited 0 and deleted every local file.
+
+      Local target paths are now normalized lexically with `os.path.abspath`,
+      matching rclone's own path cleanup, before the samefile ancestor walk.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/external.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "an alias or symlinked remote could still resolve to the folder being offloaded"
+    description: |
+      The archive-as-remote guard compared on-disk paths, so an rclone alias
+      remote, a configured local remote, an `:alias,remote=...:` connection
+      string or a symlinked category path all got past it. The destination was
+      then the source folder itself: rclone exited 0 and offload deleted every
+      local file.
+
+      After the copy and tombstone write, offload now lists the destination
+      folder itself with `rclone lsf --max-depth 1 --files-only` and refuses
+      before any local delete when the listing contains the tombstone file
+      name, which the mirror copy always excludes. The check runs for the
+      compressed path too: one extra listing per remote is cheap compared
+      with deleting files that never left the folder. A missing destination
+      directory -- where a compressed object lands beside it on a fresh
+      remote -- makes `lsf` exit 3, which is treated as an empty listing
+      because the source folder exists.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a folder skipped for a late symlink disappeared from offload json and exited zero"
+    description: |
+      The symlink recheck after the confirmation prompt skipped the folder
+      without appending a result or marking the run failed. A `--json` caller
+      saw only the other folders and exit 0, with no way to tell this one had
+      not been offloaded.
+
+      The skipped folder now gets a result carrying `skipped: unsupported`
+      and `offloaded: false` with the same keys as other results, and the run
+      exits 1.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "offload json dry run predicted success the real run refuses"
+    description: |
+      `--json` without `--yes` was refused only outside dry runs, so
+      `offload ... --json --dry-run` exited 0 while the real run exited 2
+      asking for a prompt a json run cannot answer.
+
+      The refusal now runs before the dry-run branch, so the dry run refuses
+      the same invocation the real run refuses.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

@@ -5,19 +5,22 @@ destination forms and about what --force means. cp allocates a FRESH prefix:
 a copy is a new thing. The other three carry the prefix along."""
 
 import os
+import shlex
 import shutil
 from datetime import datetime
+from pathlib import Path
 from typing import Annotated
 
 import typer
+from rich.text import Text
 
 from gwarchive import clock
+from gwarchive.agentconf import relocate_approval
 from gwarchive.destination import (
     check_name,
     check_no_overwrite,
     check_not_nested,
     check_prefix_available,
-    is_same_entry,
     locate_source,
     resolve_destination,
     run_fs,
@@ -36,6 +39,7 @@ from gwarchive.options import (
 )
 from gwarchive.output import (
     die,
+    labelled_message,
     note,
     ok,
     program,
@@ -45,9 +49,14 @@ from gwarchive.paths import (
     display,
     ensure_directory,
     resolve_prefix,
-    transfer_message,
+    same_entry,
 )
 from gwarchive.tombstone import is_offloaded
+
+
+def transfer_message(verb: str, source: Path, target: Path, base_path: Path) -> Text:
+    """Two local paths, one per line."""
+    return labelled_message(verb, [("from", display(source, base_path)), ("to", display(target, base_path))])
 
 
 def _ignore_reserved(directory: str, names: list[str]) -> list[str]:
@@ -56,6 +65,51 @@ def _ignore_reserved(directory: str, names: list[str]) -> list[str]:
     pushing the copy delete the original's only remote backup.
     """
     return [name for name in names if _reserved_member(name)]
+
+
+def _relocate(
+    source: Path,
+    target: Path,
+    base_path: Path,
+    *,
+    force: bool,
+    dry_run: bool,
+    fix: str,
+    would: str,
+    done: str,
+    op: str = "move",
+) -> None:
+    """Move one entry to target, which is the whole body of mv, rename and oldify.
+
+    ``fix`` and the verbs come from the call site because the escape route and
+    the wording differ per command; ``op`` only labels a filesystem failure.
+    """
+    same = same_entry(source, target)
+
+    if dry_run:
+        if not same:
+            warn_if_taken(target, base_path, force)
+        note(transfer_message(would, source, target, base_path))
+        return
+
+    if same:
+        # A case-only or Unicode-normalisation-only rename: target is already
+        # "taken", by the source itself. check_no_overwrite refuses a
+        # same-entry target even under --force, so os.rename is what performs
+        # that rename on a volume that folds them.
+        run_fs(f"{op} {source.name}", os.rename, source, target)
+    else:
+        check_no_overwrite(target, base_path, force, source, fix=fix)
+        ensure_directory(target.parent)
+        run_fs(f"{op} {source.name}", shutil.move, str(source), str(target))
+
+    # The record is keyed by path, so leaving it behind turns an approved
+    # folder -- and a `revoked` one, which is a refusal -- into `absent`.
+    # shortcut: keyed on the source as typed; a path typed in another case on
+    # APFS misses the record (prefixes resolve to the on-disk spelling).
+    # Canonicalise before the move if that is ever reported.
+    ok(transfer_message(done, source, target, base_path))
+    run_fs("carry its agent approval", relocate_approval, source, target)
 
 
 @app.command()
@@ -76,7 +130,7 @@ def mv(
 
     \b
       Archive  or  A    file the folder under that category
-      P0001             move the folder inside P0001
+      P0001             move a file (or unprefixed folder) inside P0001
       ./some/path       move to a literal filesystem path
       Some New Name     rename in place (see also: the 'rename' command)
 
@@ -90,27 +144,16 @@ def mv(
     check_not_nested(source_path, target)
     check_prefix_available(target, base_path, source_path)
 
-    if dry_run:
-        if not is_same_entry(source_path, target):
-            warn_if_taken(target, base_path, force)
-        note(transfer_message("Would move", source_path, target, base_path))
-        return
-
-    if is_same_entry(source_path, target):
-        # A case-only or Unicode-normalisation-only rename: target is already
-        # "taken", by the source itself. os.rename is what actually performs
-        # that rename on a volume that folds them; check_no_overwrite's
-        # --force path would otherwise rmtree the very directory being renamed.
-        run_fs(f"rename {source_path.name}", os.rename, source_path, target)
-        ok(transfer_message("Moved", source_path, target, base_path))
-        return
-
-    check_no_overwrite(
-        target, base_path, force, source_path, fix=f"{program()} mv {source} {destination} --force"
+    _relocate(
+        source_path,
+        target,
+        base_path,
+        force=force,
+        dry_run=dry_run,
+        fix=f"{program()} mv {shlex.quote(source)} {shlex.quote(destination)} --force",
+        would="Would move",
+        done="Moved",
     )
-    ensure_directory(target.parent)
-    run_fs(f"move {source_path.name}", shutil.move, str(source_path), str(target))
-    ok(transfer_message("Moved", source_path, target, base_path))
 
 
 @app.command()
@@ -133,24 +176,17 @@ def rename(
         note(f"Already named {display(folder, base_path)}")
         return
 
-    if dry_run:
-        if not is_same_entry(folder, target):
-            warn_if_taken(target, base_path, force=False)
-        note(transfer_message("Would rename", folder, target, base_path))
-        return
-
-    if is_same_entry(folder, target):
-        # A case-only or Unicode-normalisation-only rename: see mv's identical
-        # shortcut for why this cannot go through check_no_overwrite.
-        run_fs(f"rename {folder.name}", os.rename, folder, target)
-        ok(transfer_message("Renamed", folder, target, base_path))
-        return
-
-    check_no_overwrite(
-        target, base_path, force=False, source_path=folder, fix=f'{program()} rename {prefix} "{name} 2"'
+    _relocate(
+        folder,
+        target,
+        base_path,
+        force=False,
+        dry_run=dry_run,
+        fix=f"{program()} rename {prefix} {shlex.quote(name + ' 2')}",
+        would="Would rename",
+        done="Renamed",
+        op="rename",
     )
-    run_fs(f"rename {folder.name}", folder.rename, target)
-    ok(transfer_message("Renamed", folder, target, base_path))
 
 
 @app.command()
@@ -174,11 +210,15 @@ def cp(
 
     target = resolve_destination(source_path, destination, base_path, rename=rename, fresh_number=True)
     check_not_nested(source_path, target)
-    check_prefix_available(target, base_path, None)
+    # The copy's own source, so the guard can tell a folder from a file: a file
+    # carries no prefix into allocation and must never be refused for its name.
+    # moving=False: the copy leaves the source where it is, so its number stays
+    # taken and a target reusing it is the clash this refuses.
+    check_prefix_available(target, base_path, source_path, moving=False)
 
     verb = "link" if link else "copy"
     if dry_run:
-        if is_same_entry(source_path, target):
+        if same_entry(source_path, target):
             warn(f"{display(target, base_path)} is {source_path.name} -- the real run would refuse this")
             return
         if not link and source_path.is_dir() and is_offloaded(source_path):
@@ -191,11 +231,15 @@ def cp(
     if not link and source_path.is_dir() and is_offloaded(source_path):
         raise die(
             f"{source_path.name} is offloaded -- there is nothing local to copy.",
-            fix=f"{program()} restore {source}",
+            fix=f"{program()} restore {shlex.quote(source)}",
         )
 
     check_no_overwrite(
-        target, base_path, force, source_path, fix=f"{program()} cp {source} {destination} --force"
+        target,
+        base_path,
+        force,
+        source_path,
+        fix=f"{program()} cp {shlex.quote(source)} {shlex.quote(destination)} --force",
     )
     ensure_directory(target.parent)
 
@@ -243,18 +287,13 @@ def oldify(
     check_not_nested(source_path, target)
     check_prefix_available(target, base_path, source_path)
 
-    if dry_run:
-        warn_if_taken(target, base_path, force=False)
-        note(transfer_message("Would move", source_path, target, base_path))
-        return
-
-    check_no_overwrite(
+    _relocate(
+        source_path,
         target,
         base_path,
         force=False,
-        source_path=source_path,
-        fix=f"{program()} oldify {source} --date {date}   # a different date",
+        dry_run=dry_run,
+        fix=f"{program()} oldify {shlex.quote(source)} --date {date}   # a different date",
+        would="Would move",
+        done="Retired",
     )
-    ensure_directory(target.parent)
-    run_fs(f"move {source_path.name}", shutil.move, str(source_path), str(target))
-    ok(transfer_message("Retired", source_path, target, base_path))

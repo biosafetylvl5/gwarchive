@@ -1,0 +1,148 @@
+bug fix:
+  - title: "restoring a directory over a local file rewrote that file's mode and timestamp"
+    description: |
+      The fallback extraction path exists for Python 3.11.0-3.11.3, where
+      tarfile swallowed `FileExistsError` while creating a directory and
+      carried on. So a directory member whose name was already taken by a
+      local file was "created" by chmod-ing it and stamping the archive's
+      time on it: 0o755 on the user's own bytes, with the run reporting
+      success.
+
+      A directory member now checks the target first and raises
+      `FileExistsError` into the existing unpack error handling, so the
+      clash is reported and the file is left alone on every Python. The
+      fallback's own test no longer deletes `tarfile.data_filter`
+      unconditionally, which it could not on the versions the fallback is
+      for.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a truncated archive crashed verification and left a half-written file behind"
+    description: |
+      `tarfile` reports a cut stream as `ReadError`, which is not an
+      `OSError`, so both the read-back that `offload` runs before it deletes
+      anything and the extraction a `pull` performs let it escape: a
+      traceback instead of a message, and for the extraction the member it
+      was writing left on disk at whatever length the stream reached.
+
+      Both reads now report "<object> is truncated or corrupt: <reason>" with
+      the existing hints -- the offload has deleted nothing, and an older
+      recorded version is still on the remote. Extraction also removes the
+      partial member rather than leave a prefix of a file that looks whole.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "restoring over a symlinked subfolder failed with a directory error, and the hint could not help"
+    description: |
+      `is_dir()` follows a symlink, so a folder that held a symlinked
+      subfolder where the archive has a file counted as "a directory the
+      member is not overwriting": the link stayed, and opening the file
+      through it failed with `Is a directory` on a folder the user could
+      restore perfectly well.
+
+      A symlinked target is now replaced like any other file. And the hint
+      under a name clash -- `File exists`, `Is a directory`, `Not a
+      directory` -- is now `mv <path> <path>.local`, since no permission for
+      `chmod` to clear is involved; the read-only and full-disk cases keep
+      the `chmod -R u+w` hint. Both paths are shell-quoted.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a batch restore picked its version folder by folder, restoring some and then failing"
+    description: |
+      `restore P --version 3` selected the version inside the fetch loop, so every
+      folder reached before the first one without a v3 was restored -- or, with
+      `--version 1` and `--keep 0`, overwritten with the wrong copy -- and the
+      command then exited on a version that never existed.
+
+      The version is now chosen while the batch is prepared, before anything is
+      fetched: one folder missing the requested version stops the whole run with
+      nothing touched, and the same choice is reused for the fetch itself.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/download.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a loose restore left empty directories behind on the remote"
+    description: |
+      The uncompressed copy is the only transfer that can carry a directory
+      with no files in it, and `rclone copy` skips those by default. A folder
+      restored with `--no-compress` came back without its empty directories,
+      even though the remote still had them.
+
+      The copy now passes `--create-empty-src-dirs`, which changes nothing
+      where the remote has no empty directories to bring.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/download.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "two hints printed a folder path the shell would split"
+    description: |
+      The hint that offers to fetch a folder with leftovers, and the retry line
+      a `--json` run is given when it cannot answer the overwrite prompt, both
+      interpolated the path as typed. A folder name holds a space, so the
+      command they printed took different arguments from the ones intended.
+
+      Both are shell-quoted now, the way the other hints in this command are.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/download.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

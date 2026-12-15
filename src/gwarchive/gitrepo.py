@@ -20,6 +20,7 @@ import hashlib
 import math
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -30,6 +31,7 @@ from pathlib import Path
 from gwarchive import clock, external
 from gwarchive.forge import TOPIC, Forge, ForgeError, GitConfig, url_host
 from gwarchive.naming import _reserved_path, folder_prefix
+from gwarchive.paths import parts_below
 
 MAX_NAME = 100
 DESCRIPTION_HEAD = "gwarchive: "
@@ -208,14 +210,21 @@ def recorded_path(description: object) -> str | None:
 
 
 def ssh_env(cfg: GitConfig, repo: Repo, unattended: bool) -> dict[str, str]:
-    """ssh options for network commands, unless the user brought their own ssh."""
+    """ssh options for network commands, unless the user brought their own ssh.
+
+    Lazy fetching is off here too: in a partial clone git otherwise fetches a
+    missing object from the promise remote behind our back -- during ls-remote,
+    the push and the read-back -- and that remote's ``uploadpack`` is the
+    repository's to name.
+    """
     # A repository-local core.sshCommand is the folder choosing what runs, so
     # it does not count as "the user brought their own ssh". Their global one,
     # and GIT_SSH_COMMAND in the environment, still do.
+    env = {"GIT_NO_LAZY_FETCH": "1"}
     if os.environ.get("GIT_SSH_COMMAND") or (
         repo.first("core.sshcommand") and "core.sshcommand" not in repo.local_keys
     ):
-        return {}
+        return env
     opts = [
         f"ConnectTimeout={cfg.timeout}",
         "ServerAliveInterval=15",
@@ -223,7 +232,8 @@ def ssh_env(cfg: GitConfig, repo: Repo, unattended: bool) -> dict[str, str]:
     ]
     if unattended:
         opts.insert(0, "BatchMode=yes")
-    return {"GIT_SSH_COMMAND": "ssh " + " ".join(f"-o {o}" for o in opts)}
+    env["GIT_SSH_COMMAND"] = "ssh " + " ".join(f"-o {o}" for o in opts)
+    return env
 
 
 def stall_options(cfg: GitConfig, *, lfs: bool = False) -> list[str]:
@@ -233,6 +243,34 @@ def stall_options(cfg: GitConfig, *, lfs: bool = False) -> list[str]:
         # git-lfs ignores the http.lowSpeed* settings.
         opts += ["-c", f"lfs.dialtimeout={cfg.timeout}", "-c", f"lfs.activitytimeout={cfg.timeout}"]
     return opts
+
+
+def _subsection(key: str, prefix: str) -> str:
+    """A config key's subsection, as git prints it: between section and variable.
+
+    ``git config --list`` lowercases the section and the variable but keeps the
+    subsection's case, and a subsection may itself hold dots
+    (``filter."a.b".clean``), so the variable is cut from the LAST dot.
+    """
+    return key[len(prefix) : key.rindex(".")]
+
+
+def _filter_drivers(repo: Repo) -> list[str]:
+    """The clean/smudge/process filter drivers the repository itself defines."""
+    return sorted(
+        {
+            _subsection(key, "filter.")
+            for key in repo.local_keys
+            if key.startswith("filter.")
+            and key.rindex(".") > len("filter.")
+            and key.rsplit(".", 1)[-1] in ("clean", "smudge", "process")
+        }
+    )
+
+
+# Sections whose command-valued keys `untrusted_overrides` blanks with
+# `-c key=`: a subsection holding `=` cannot be addressed by such a pair.
+_BLANKED_SECTIONS = ("filter.", "hook.", "lfs.customtransfer.", "lfs.extension.")
 
 
 def untrusted_overrides(repo: Repo) -> list[str]:
@@ -253,24 +291,64 @@ def untrusted_overrides(repo: Repo) -> list[str]:
     correctly-filtered file modified; a repository selecting that filter from
     its .gitattributes is choosing the user's command, not supplying one.
     """
-    drivers = {
-        key.split(".")[1]
-        for key in repo.local_keys
-        if key.startswith("filter.") and key.rsplit(".", 1)[-1] in ("clean", "smudge", "process")
-    }
     out: list[str] = []
-    for driver in sorted(drivers):
+    for driver in _filter_drivers(repo):
         for kind in ("clean", "smudge", "process"):
             out += ["-c", f"filter.{driver}.{kind}="]
+    # `lfs.customtransfer.<name>.path` is another program: git-lfs runs it
+    # during `lfs push` when `lfs.standalonetransferagent` names it, which the
+    # repository sets in the same file. The agent selector is reset always,
+    # since it also selects one the user installed globally -- the repository
+    # choosing that is still the repository choosing what runs.
+    out += ["-c", "lfs.standalonetransferagent="]
+    prefix, suffix = "lfs.customtransfer.", ".path"
+    for agent in sorted(
+        key[len(prefix) : -len(suffix)]
+        for key in repo.local_keys
+        if key.startswith(prefix) and key.endswith(suffix)
+    ):
+        out += ["-c", f"{prefix}{agent}{suffix}="]
+    # git-lfs runs `lfs.extension.<n>.clean` for itself, through the USER's
+    # global `filter.lfs.*` driver: blanking a local filter driver never
+    # touched it, so the repository's program ran during `lfs push`.
+    for name in sorted(
+        {
+            _subsection(key, "lfs.extension.")
+            for key in repo.local_keys
+            if key.startswith("lfs.extension.") and key.rindex(".") > len("lfs.extension.")
+        }
+    ):
+        out += ["-c", f"lfs.extension.{name}.clean=", "-c", f"lfs.extension.{name}.smudge="]
+    # `GIT_SAFETY`'s core.hooksPath covers hooks that are FILES. A config hook
+    # (`hook.<name>.command` + `.event`, git 2.36+) is not a file and ignored
+    # it, so `_wip_commit`'s read-tree and add ran the repository's program.
+    for name in sorted(
+        {
+            _subsection(key, "hook.")
+            for key in repo.local_keys
+            if key.startswith("hook.") and key.rindex(".") > len("hook.")
+        }
+    ):
+        out += ["-c", f"hook.{name}.enabled=false"]
     return out
 
 
 def _git(
     repo: Repo, *args: str, env: dict[str, str] | None = None, input_text: str | None = None
 ) -> subprocess.CompletedProcess[str]:
-    """A local command in the repository: no timeout, since it cannot stall on a network."""
+    """A local command in the repository: no timeout, since it cannot stall on a network.
+
+    Lazy fetching is off: in a partial clone (``--filter=blob:none``) git
+    otherwise fetches a missing object from the promisor remote behind our
+    back, so ``cat-file --batch-check`` on a server sha wrote into .git during
+    pre-flight and answered "present" where the truth is "unknown". git 2.45
+    honours the variable, older ones ignore it.
+    """
     return external.run_git(
-        untrusted_overrides(repo) + list(args), cwd=repo.path, env=env, input_text=input_text
+        untrusted_overrides(repo) + list(args),
+        cwd=repo.path,
+        env={"GIT_NO_LAZY_FETCH": "1", **(env or {})},
+        input_text=input_text,
     )
 
 
@@ -297,17 +375,19 @@ def _candidates(folder: Path) -> list[Path]:
     return found
 
 
-def _read_config(path: Path) -> tuple[dict[str, list[str]], set[str]]:
+def _read_config(path: Path, timeout: float | None = None) -> tuple[dict[str, list[str]], set[str]]:
     """The merged config, and which keys the repository itself set.
 
     ``--show-scope`` emits ``scope\0key\nvalue\0``. The scope is what
     separates "the user configured this" from "the folder did", and only the
     second is untrusted -- a repository inside an archive folder is writable
-    by anything working in that folder.
+    by anything working in that folder. An included FIFO would block forever.
     """
-    proc = external.run_git(["config", "--list", "-z", "--show-scope"], cwd=path)
+    proc = external.run_git(["config", "--list", "-z", "--show-scope"], cwd=path, timeout=timeout)
     config: dict[str, list[str]] = {}
     local: set[str] = set()
+    if proc.returncode == -9:
+        raise TimeoutError
     if proc.returncode != 0:
         return config, local
     fields = proc.stdout.split("\0")
@@ -315,18 +395,22 @@ def _read_config(path: Path) -> tuple[dict[str, list[str]], set[str]]:
         if not entry:
             continue
         key, _, value = entry.partition("\n")
-        config.setdefault(key.lower(), []).append(value)
-        if scope == "local":
-            local.add(key.lower())
+        # git prints the section and the variable lowercased but keeps the
+        # subsection's case, and a filter driver's name IS its subsection: a
+        # `filter."Evil"` disarmed as `filter.evil` stays armed, since git
+        # compares subsections case-sensitively. Stored as printed.
+        config.setdefault(key, []).append(value)
+        # `git config --worktree` (with extensions.worktreeConfig=true) reports
+        # its own scope, and it is still the repository's choice, not the user's.
+        if scope in ("local", "worktree"):
+            local.add(key)
     return config, local
 
 
 def _within(path: Path, root: Path) -> bool:
-    try:
-        path.resolve().relative_to(root.resolve())
-    except ValueError:
-        return False
-    return True
+    # By inode: git prints the on-disk case, while a folder typed in another
+    # case keeps that spelling through resolve(), so relative_to says "outside".
+    return parts_below(path, root) is not None
 
 
 def discover(folder: Path, cfg: GitConfig) -> list[Repo]:
@@ -346,13 +430,24 @@ def discover(folder: Path, cfg: GitConfig) -> list[Repo]:
                 "--is-bare-repository",
             ],
             cwd=path,
+            # An empty or broken .git must fail here, not walk up into the
+            # enclosing repository: that reported one git dir for two paths.
+            env={"GIT_CEILING_DIRECTORIES": str(path.parent.resolve())},
+            timeout=cfg.timeout,
         )
+        if proc.returncode == -9:
+            repos.append(Repo(path, rel, path, False, error="reading the repository config timed out"))
+            continue
         lines = proc.stdout.splitlines()
         if proc.returncode != 0 or len(lines) < 3:
             repos.append(Repo(path, rel, path, False, skipped="not a readable git repository"))
             continue
         common, git_dir, bare = Path(lines[0]).resolve(), Path(lines[1]).resolve(), lines[2] == "true"
-        config, local_keys = _read_config(path)
+        try:
+            config, local_keys = _read_config(path, cfg.timeout)
+        except TimeoutError:
+            repos.append(Repo(path, rel, common, bare, error="reading the repository config timed out"))
+            continue
         repo = Repo(path, rel, common, bare, config=config, local_keys=local_keys)
         repos.append(repo)
         skip = git_bool(repo.first("gwarchive.git.skip"))
@@ -378,8 +473,14 @@ def discover(folder: Path, cfg: GitConfig) -> list[Repo]:
                 ):
                     repo.skipped = f"already there (remote {key[7:-4]} is on the server)"
                     break
+        if not repo.skipped and not _within(common, folder):
+            repo.skipped = "repository outside this folder"
         if not repo.skipped:
-            by_common[common] = repo
+            # A `.git` that is a symlink or a file naming an ancestor's git
+            # dir makes two paths one repository, and one stored name.
+            seen = by_common.setdefault(common, repo)
+            if seen is not repo:
+                repo.skipped = f"same repository as {seen.rel}"
     for repo, common in worktrees:
         main = by_common.get(common)
         if main is not None:
@@ -407,8 +508,8 @@ def _ancestor_prefixes(repo: Repo, folder: Path) -> set[str]:
     return found
 
 
-def _unset_fix(repo: Repo) -> str:
-    return f'git -C "{repo.path}" config --unset gwarchive.git.repo'
+def _unset_fix(repo: Repo, key: str = "gwarchive.git.repo") -> str:
+    return f"git -C {shlex.quote(str(repo.path))} config --unset {shlex.quote(key)}"
 
 
 def _stored_name(repo: Repo, folder: Path, owner: str) -> None:
@@ -481,7 +582,7 @@ def check_server(repo: Repo, fg: FolderGit, forge_: Forge) -> bool:
         new = "/".join(reply.location.rstrip("/").split("/")[-2:]) or "(unknown)"
         if repo.stored:
             repo.error = f"{forge_.cfg.owner}/{repo.repo} was renamed on the server to {new}"
-            repo.fixes.append(f'git -C "{repo.path}" config gwarchive.git.repo {new}')
+            repo.fixes.append(f"git -C {shlex.quote(str(repo.path))} config gwarchive.git.repo {new}")
         else:
             repo.error = f"{forge_.cfg.owner}/{repo.repo} redirects to {new} on the server"
         return False
@@ -502,16 +603,22 @@ def check_server(repo: Repo, fg: FolderGit, forge_: Forge) -> bool:
     repo.archived = bool(data.get("archived"))
     if recorded != repo.rel:
         other = fg.folder / recorded
-        if (
-            repo.stored
-            and other.is_dir()
-            and _read_config(other)[0].get("gwarchive.git.repo", [""])[-1].endswith(f"/{repo.repo}")
-        ):
-            repo.error = (
-                f"{repo.rel} has the stored name of {recorded}, which still exists: this looks like a copy"
-            )
-            repo.fixes.append(_unset_fix(repo))
-            return False
+        # `git config` walks up: reading it in a plain directory reports
+        # the enclosing repository's config, which would make any
+        # leftover directory of that name look like a copy.
+        if repo.stored and (other / ".git").exists():
+            try:
+                other_config, _ = _read_config(other, forge_.cfg.timeout)
+            except TimeoutError:
+                repo.error = f"reading the config of {recorded} timed out"
+                return False
+            if other_config.get("gwarchive.git.repo", [""])[-1].endswith(f"/{repo.repo}"):
+                repo.error = (
+                    f"{repo.rel} has the stored name of {recorded}, which still exists: "
+                    "this looks like a copy"
+                )
+                repo.fixes.append(_unset_fix(repo))
+                return False
     if data.get("description") != description_for(fg.folder, repo.rel):
         repo.describe = description_for(fg.folder, repo.rel)
     return True
@@ -536,7 +643,7 @@ def _ls_remote(run: GitRun, repo: Repo) -> dict[str, str] | None:
         env=ssh_env(run.cfg, repo, run.unattended),
     )
     if proc.returncode != 0:
-        repo.error = f"ls-remote failed:\n{external.git_tail(proc)}"
+        repo.error = f"ls-remote failed:\n{external.tail(proc, 'git')}"
         if "Authentication failed" in proc.stderr or "could not read Username" in proc.stderr:
             repo.fixes.append(
                 "export GWARCHIVE_GITEA_GIT='ssh://git@HOST:PORT/{owner}/{repo}.git'   # push over ssh"
@@ -607,7 +714,31 @@ def _status(repo: Repo) -> None:
     """Dirty state and the untracked files --wip would include. Writes nothing."""
     if repo.bare:
         return
-    proc = _git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    # dirty: `git status` otherwise spawns a status inside each submodule's
+    # worktree, which reads that submodule's own config and runs its clean
+    # filters -- ones untrusted_overrides cannot see. Dirty content there is
+    # never part of --wip, which records only the submodule's commit.
+    # Blanking the command of a driver the repository marked required makes
+    # `git status` exit 128, which reads as a clean worktree. Only HERE is that
+    # countered: --wip's own `add` must still fail on it, and a raw commit of
+    # the uncleaned bytes is worse than a failed run.
+    required_off = [
+        arg for driver in _filter_drivers(repo) for arg in ("-c", f"filter.{driver}.required=false")
+    ]
+    proc = _git(
+        repo,
+        *required_off,
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignore-submodules=dirty",
+    )
+    # A nonzero status is no status: an empty stdout there would read as a
+    # clean worktree, and --wip would silently leave the changes behind.
+    if proc.returncode != 0:
+        repo.error = f"git status failed:\n{external.tail(proc, 'git')}"
+        return
     entries = proc.stdout.split("\0")
     i = 0
     while i < len(entries):
@@ -627,6 +758,21 @@ def _status(repo: Repo) -> None:
                 repo.changed_bytes += target.stat().st_size
         except OSError:
             continue
+    # A detached HEAD's commit is on no branch or tag, so every ref compares
+    # equal while the work sits only in this .git -- and nothing would push it.
+    # An unborn HEAD makes the command fail; that repository is not dirty.
+    contains = _git(
+        repo,
+        "for-each-ref",
+        "--count=1",
+        "--format=%(refname)",
+        "--contains",
+        "HEAD",
+        "refs/heads",
+        "refs/tags",
+    )
+    if contains.returncode == 0 and not contains.stdout.strip():
+        repo.dirty = True
 
 
 def _lfs_used(repo: Repo) -> bool:
@@ -636,13 +782,48 @@ def _lfs_used(repo: Repo) -> bool:
         return False
     proc = _git(repo, "ls-files", "-z", "--", ".gitattributes", "*/.gitattributes")
     for name in proc.stdout.split("\0"):
-        if name:
-            try:
-                if "filter=lfs" in (repo.path / name).read_text(errors="replace"):
-                    return True
-            except OSError:
-                continue
+        if not name:
+            continue
+        target = repo.path / name
+        # A FIFO blocks the read forever and a symlink to /dev/zero never ends,
+        # so only a plain file in the worktree is read.
+        if target.is_symlink() or not target.is_file():
+            continue
+        try:
+            if "filter=lfs" in target.read_text(errors="replace"):
+                return True
+        except OSError:
+            continue
     return False
+
+
+def _lfs_redirect_key(key: str) -> bool:
+    """Whether a config key sends git-lfs to an address other than the push URL."""
+    return (
+        key in ("lfs.url", "lfs.pushurl")
+        or (key.startswith("lfs.") and key.endswith(".access"))
+        or (key.startswith("remote.") and key.endswith((".lfsurl", ".lfspushurl")))
+    )
+
+
+def _lfsconfig_redirects(repo: Repo, timeout: float) -> list[str]:
+    """Redirect keys from the `.lfsconfig` git-lfs would read: worktree, else index, else HEAD."""
+    path = repo.path / ".lfsconfig"
+    if repo.bare:
+        sources = [["--blob", "HEAD:.lfsconfig"]]
+    elif path.is_file():
+        sources = [["--file", str(path)]]
+    else:
+        sources = [["--blob", ":.lfsconfig"], ["--blob", "HEAD:.lfsconfig"]]
+    for source in sources:
+        proc = external.run_git(["config", *source, "--list", "-z"], cwd=repo.path, timeout=timeout)
+        if proc.returncode == -9:
+            raise TimeoutError
+        if proc.returncode != 0:
+            continue
+        keys = {entry.partition("\n")[0] for entry in proc.stdout.split("\0") if entry}
+        return sorted(key for key in keys if _lfs_redirect_key(key))
+    return []
 
 
 # --- pre-flight --------------------------------------------------------------------
@@ -687,6 +868,81 @@ def preflight(
     for fg in run.folders.values():
         for repo in fg.active():
             if repo.error:
+                continue
+            # `url.<base>.insteadOf` rewrites the address git hands the
+            # remote, and a remote NAMED like the push URL wins before the URL
+            # is parsed at all (`git push <url>` looks the argument up as a
+            # remote name first, then runs its `.uploadpack` for ls-remote and
+            # its `.url` for the push). The repository chose either, so
+            # ls-remote, push and read-back alike would reach whatever it
+            # names, and offload would trust a copy that is not on the server.
+            redirects = sorted(
+                key
+                for key in repo.local_keys
+                if key.startswith("url.")
+                or _lfs_redirect_key(key)
+                or (
+                    key.startswith("remote.")
+                    and key.rindex(".") > len("remote.")
+                    and ":" in _subsection(key, "remote.")
+                )
+            )
+            if redirects:
+                repo.error = (
+                    f"the repository sets {', '.join(redirects)}, which decides the address git "
+                    "talks to, so the server copy cannot be trusted"
+                )
+                repo.fixes += [_unset_fix(repo, key) for key in redirects]
+                continue
+            lfsconfig_path = repo.path / ".lfsconfig"
+            if (
+                not repo.bare
+                and (lfsconfig_path.exists() or lfsconfig_path.is_symlink())
+                and not lfsconfig_path.is_file()
+            ):
+                repo.error = "the repository's .lfsconfig is not a regular file"
+                continue
+            try:
+                redirects = _lfsconfig_redirects(repo, run.cfg.timeout)
+            except TimeoutError:
+                repo.error = "reading the repository's .lfsconfig timed out"
+                continue
+            if redirects:
+                repo.error = (
+                    f"the repository's .lfsconfig sets {', '.join(redirects)}, which decides "
+                    "the address git-lfs talks to, so the server copy cannot be trusted"
+                )
+                continue
+            # `git -c key=value` splits the pair at the FIRST `=`, so a key
+            # whose subsection holds one cannot be addressed: the blanking
+            # `-c filter.x=y.clean=` lands on `filter.x` with value
+            # `y.clean=`, and the repository's `filter.x=y.clean` -- a driver
+            # name .gitattributes can select -- stays armed for `git status`
+            # and the --wip add alike.
+            ambiguous = sorted(
+                key
+                for key in repo.local_keys
+                if key.startswith(_BLANKED_SECTIONS)
+                and key.rindex(".") > key.index(".")
+                and "=" in key[key.index(".") + 1 : key.rindex(".")]
+            )
+            if ambiguous:
+                repo.error = (
+                    f"the repository sets {', '.join(ambiguous)}, whose subsection contains '=', "
+                    "so git cannot blank the command it names"
+                )
+                repo.fixes += [_unset_fix(repo, key) for key in ambiguous]
+                continue
+            local_http = sorted(key for key in repo.local_keys if key.startswith("http."))
+            if local_http:
+                # `http.cookieFile` and `http.saveCookies` are URL-scoped: the
+                # repository's own values beat any `-c`, and they make git write
+                # a file of its choosing during a run that only reads.
+                repo.error = (
+                    f"the repository sets {', '.join(local_http)}, which lets it write files "
+                    "during a run that is meant to be read-only"
+                )
+                repo.fixes += [_unset_fix(repo, key) for key in local_http]
                 continue
             if not check_server(repo, fg, forge_):
                 continue
@@ -776,7 +1032,16 @@ def _push(run: GitRun, repo: Repo, wip_sha: str | None) -> None:
     if not specs:
         return
     proc = external.run_git(
-        [*stall_options(run.cfg), "push", "--porcelain", "--no-verify", *leases, url, *specs],
+        [
+            *untrusted_overrides(repo),
+            *stall_options(run.cfg),
+            "push",
+            "--porcelain",
+            "--no-verify",
+            *leases,
+            url,
+            *specs,
+        ],
         cwd=repo.path,
         env=env,
     )
@@ -794,7 +1059,7 @@ def _push(run: GitRun, repo: Repo, wip_sha: str | None) -> None:
     if wip_ref and results.get(wip_ref, ("?", ""))[0] in ("!", "?"):
         problems.append(f"{wip_ref}: {results.get(wip_ref, ('', 'no result'))[1] or 'no result'}")
     if problems:
-        repo.error = "push failed:\n" + ("\n".join(problems) if results else external.git_tail(proc))
+        repo.error = "push failed:\n" + ("\n".join(problems) if results else external.tail(proc, "git"))
 
 
 def _read_back(run: GitRun, repo: Repo, wip_sha: str | None) -> None:
@@ -818,17 +1083,24 @@ def _lfs_push(run: GitRun, repo: Repo, wip_sha: str | None) -> bool:
     assert repo.repo
     if not repo.lfs_used or repo.lfs == "missing":
         return True
+    # The pre-flight shas, never a bare --all: that means every local ref as it is
+    # NOW, so a ref rewritten or reset since pre-flight would upload the wrong
+    # objects and leave those of the sha actually pushed behind.
+    shas = [r.local for r in repo.refs if r.action in ("pushed", "forced") and r.local]
+    if wip_sha:
+        shas.append(wip_sha)
+    if not shas:
+        # --all with no refs given falls back to every local ref.
+        return True
     url = run.cfg.push_url(repo.repo)
     env = ssh_env(run.cfg, repo, run.unattended)
     proc = external.run_git(
-        [*stall_options(run.cfg, lfs=True), "lfs", "push", "--all", url], cwd=repo.path, env=env
+        [*untrusted_overrides(repo), *stall_options(run.cfg, lfs=True), "lfs", "push", "--all", url, *shas],
+        cwd=repo.path,
+        env=env,
     )
-    if proc.returncode == 0 and wip_sha:
-        proc = external.run_git(
-            [*stall_options(run.cfg, lfs=True), "lfs", "push", url, wip_sha], cwd=repo.path, env=env
-        )
     if proc.returncode != 0:
-        repo.error = f"git lfs push failed, so no refs were pushed:\n{external.git_tail(proc)}"
+        repo.error = f"git lfs push failed, so no refs were pushed:\n{external.tail(proc, 'git')}"
         return False
     repo.lfs = "pushed"
     return True
@@ -869,7 +1141,7 @@ def apply(run: GitRun, fg: FolderGit, prev_record: dict[str, object] | None) -> 
         if not repo.stored:
             store = _git(repo, "config", "gwarchive.git.repo", f"{run.cfg.owner}/{repo.repo}")
             if store.returncode != 0:
-                repo.error = f"could not store the name:\n{external.git_tail(store)}"
+                repo.error = f"could not store the name:\n{external.tail(store, 'git')}"
                 continue
             repo.stored = True
         wip_sha = None
@@ -946,11 +1218,14 @@ def hint_lines(repo: Repo, run: GitRun, retry: str) -> list[str]:
         url = run.cfg.push_url(repo.repo)
         for ref in unknown:
             short = ref.ref.removeprefix("refs/heads/").removeprefix("refs/tags/")
-            lines.append(f'git -C "{repo.path}" fetch {url} {short}')
+            # The ref is the repository's, and this line is meant to be pasted.
+            lines.append(
+                f"git -C {shlex.quote(str(repo.path))} fetch {shlex.quote(url)} {shlex.quote(short)}"
+            )
     if repo.refused():
         note = "   # overwrites the refused refs" + (", including commits never fetched" if unknown else "")
         lines.append(f"{retry} --force-git{note}")
     lines.extend(repo.fixes)
     if repo.refused() or repo.error:
-        lines.append(f'git -C "{repo.path}" config gwarchive.git.skip true')
+        lines.append(f"git -C {shlex.quote(str(repo.path))} config gwarchive.git.skip true")
     return lines

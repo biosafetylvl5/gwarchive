@@ -58,7 +58,7 @@ PATCHED = {
     "clock": {"today", "now_stamp", "archive_stamp"},
     "external": {"run_rclone", "run_zstd", "run_pokeget", "run_git", "run_agent"},
     "forge": {"request"},
-    "tarball": {"pick_codec", "create_archive"},
+    "tarball": {"pick_codec", "create_archive", "_vet_member", "_FD_WALK"},
 }
 
 
@@ -70,18 +70,45 @@ def _modules() -> list[tuple[str, Path]]:
     return out
 
 
-def _package_imports(path: Path) -> list[tuple[str, bool, int]]:
-    """(module, is_from_import, lineno) for every gwarchive import in a file."""
+def _module_key(name: str) -> str:
+    """``gwarchive.commands.move`` -> ``commands``, a bare ``external`` -> ``external``."""
+    parts = name.split(".")
+    if parts[0] != "gwarchive":
+        return parts[0]
+    return parts[1] if len(parts) > 1 else "__init__"
+
+
+def _from_import_targets(node: ast.ImportFrom) -> list[str]:
+    """The gwarchive modules a from-import names, in any of its three spellings.
+
+    ``node.module`` alone is not enough. `from gwarchive import tarball` hides
+    the module in the alias list, where it was recorded as ``__init__`` -- layer
+    0, so the edge pointed at nothing and passed. `from .external import
+    run_rclone` is a relative import: node.level is 1 and node.module is the
+    bare ``external``, which the ``startswith("gwarchive")`` test skipped
+    outright. `from . import external` names the module only in the alias.
+    """
+    if node.level:
+        names = [node.module] if node.module else [alias.name for alias in node.names]
+    elif node.module and node.module.startswith("gwarchive"):
+        names = [node.module] if node.module != "gwarchive" else [alias.name for alias in node.names]
+    else:
+        return []
+    return [_module_key(name) for name in names]
+
+
+def _package_imports(source: str) -> list[tuple[str, bool, int]]:
+    """(module, is_from_import, lineno) for every gwarchive import in source."""
     found = []
-    for node in ast.walk(ast.parse(path.read_text())):
-        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("gwarchive"):
-            parts = node.module.split(".")
-            found.append((parts[1] if len(parts) > 1 else "__init__", True, node.lineno))
-        elif isinstance(node, ast.Import):
-            for a in node.names:
-                if a.name.startswith("gwarchive"):
-                    parts = a.name.split(".")
-                    found.append((parts[1] if len(parts) > 1 else "__init__", False, node.lineno))
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found += [
+                (_module_key(a.name), False, node.lineno)
+                for a in node.names
+                if a.name.startswith("gwarchive")
+            ]
+        elif isinstance(node, ast.ImportFrom):
+            found += [(name, True, node.lineno) for name in _from_import_targets(node)]
     return found
 
 
@@ -97,13 +124,48 @@ def test_the_import_graph_points_downward() -> None:
     source` was false for a module that imports nothing.
     """
     for owner, path in _modules():
-        for imported, _is_from, lineno in _package_imports(path):
+        for imported, _is_from, lineno in _package_imports(path.read_text()):
             if imported not in LAYER:
                 continue
             assert LAYER[imported] <= LAYER[owner], (
                 f"{path.relative_to(ROOT)}:{lineno} — {owner} (layer {LAYER[owner]}) "
                 f"imports up into {imported} (layer {LAYER[imported]})"
             )
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("from gwarchive import tarball", ["tarball"]),
+        ("from gwarchive import __version__, tarball", ["__version__", "tarball"]),
+        ("from gwarchive.tarball import pick_codec", ["tarball"]),
+        ("from gwarchive.commands.move import mv", ["commands"]),
+        ("from .external import run_rclone", ["external"]),
+        ("from . import external", ["external"]),
+        ("from .commands import move", ["commands"]),
+        ("import gwarchive.paths", ["paths"]),
+        ("import os, gwarchive.naming as naming", ["naming"]),
+        ("from pathlib import Path", []),
+    ],
+)
+def test_the_import_parser_sees_every_spelling(source: str, expected: list[str]) -> None:
+    """Both guards above read this parser, so a spelling it does not understand
+    is an import neither of them can see.
+
+    `from gwarchive import tarball` was recorded as `__init__` (layer 0, so
+    always legal, and `tarball` was never checked), and every relative import
+    was skipped: `from .external import run_rclone` reports module `external` at
+    level 1, which the old `startswith("gwarchive")` test rejected.
+    """
+    found = _package_imports(source)
+    assert [name for name, _is_from, _lineno in found] == expected
+    # The patched-name guard reads the same helper for its module names.
+    assert [name for name, is_from, _lineno in found if is_from] == [
+        target
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.ImportFrom)
+        for target in _from_import_targets(node)
+    ]
 
 
 def test_the_patched_functions_are_never_from_imported() -> None:
@@ -113,27 +175,27 @@ def test_the_patched_functions_are_never_from_imported() -> None:
     importing module, so setattr(tarball, "pick_codec", ...) rebinds a name
     nobody reads. The test that relied on it then passes for the wrong reason --
     on CI, where zstd is absent, the real pick_codec returns "tar.gz" anyway, so
-    all 23 gzip_codec tests would go green with their seam dead.
+    every gzip_codec test would go green with its seam dead.
 
-    A grep for `from gwarchive.external import` missed `from .external import
-    run_rclone`; parsing imports catches both spellings.
+    The parser, not a grep: `from gwarchive.external import` and `from
+    .external import` spell the same import, and only the first is a substring
+    of the source text a grep would look for. The parametrized test below
+    proves both reach `_from_import_targets`.
     """
     for owner, path in _modules():
-        tree = ast.parse(path.read_text())
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.ImportFrom) or not node.module:
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not isinstance(node, ast.ImportFrom):
                 continue
-            parts = node.module.split(".")
-            mod = parts[1] if len(parts) > 1 and parts[0] == "gwarchive" else None
-            if mod not in PATCHED or owner == mod:
-                continue
-            for alias in node.names:
-                if alias.name in PATCHED[mod]:
-                    pytest.fail(
-                        f"{path.relative_to(ROOT)}:{node.lineno} — from-import of "
-                        f"{mod}.{alias.name}, which the suite patches. Import the "
-                        f"module and call {mod}.{alias.name}() instead."
-                    )
+            for mod in _from_import_targets(node):
+                if mod not in PATCHED or owner == mod:
+                    continue
+                for alias in node.names:
+                    if alias.name in PATCHED[mod]:
+                        pytest.fail(
+                            f"{path.relative_to(ROOT)}:{node.lineno} — from-import of "
+                            f"{mod}.{alias.name}, which the suite patches. Import the "
+                            f"module and call {mod}.{alias.name}() instead."
+                        )
 
 
 def test_the_patched_set_is_complete() -> None:

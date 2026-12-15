@@ -128,3 +128,36 @@ def test_a_search_pattern_is_never_parsed_as_markup(archive: Path) -> None:
     hostile = run("find", "[/bold]nothing", "--path", archive)
     assert hostile.exit_code == 1
     assert "Traceback" not in hostile.stderr + hostile.stdout
+
+
+def test_find_files_reports_a_dangling_symlink(archive: Path) -> None:
+    """stat() followed the link, so a dangling one raised FileNotFoundError.
+
+    --files only looked non-directories up; a broken link passed that test and
+    then killed the command while reading its mtime.
+    """
+    (archive / "Material" / "dangling-link").symlink_to(archive / "missing")
+
+    result = run("find", "dangling-link", "--files", "--json", "--path", archive)
+
+    assert result.exit_code == 0
+    assert "Traceback" not in result.stderr + result.stdout
+    assert json.loads(result.stdout)[0]["name"] == "dangling-link"
+
+
+def test_find_without_recursive_never_walks_subfolders(
+    archive: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plain find walked the whole category with rglob, then dropped every
+    hit deeper than one level."""
+    run("create", "M", "Notes", "--path", archive)
+    run("mksub", "M1", "Notes", "--path", archive)
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("non-recursive find walked the tree")
+
+    monkeypatch.setattr(Path, "rglob", forbidden)
+    result = run("find", "Notes", "--path", archive)
+
+    assert result.exit_code == 0
+    assert "1 match" in result.stdout

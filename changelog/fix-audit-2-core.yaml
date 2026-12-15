@@ -1,0 +1,133 @@
+bug fix:
+  - title: "two shells creating a folder at the same instant could still keep the same number"
+    description: |
+      The clash guard only made a folder give its number back when the rival's
+      name sorted EARLIER, so the outcome depended on which check ran first. A
+      shell naming `P0001 Alpha` that looked before `P0001 Zed` existed saw no
+      rival at all and kept P0001; Zed, whose name sorts later, still held it
+      -- two folders on one prefix, which is meant to be unique and permanent,
+      and `cd P1` refused the pair as ambiguous. The test recorded that
+      duplicate as the correct result.
+
+      Any rival with the same number is now a clash, whichever name sorts
+      first. Two shells that both see each other both hand the number back, so
+      the retry sleeps for a random few tens of milliseconds instead of
+      retrying in lockstep; the five-round bound is unchanged.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/paths.py
+        - src/gwarchive/commands/structure.py
+        - tests/test_structure_cmds.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a folder can be copied or moved to a path outside the archive again"
+    description: |
+      The guard that refuses burying a prefixed folder asked only whether the
+      target sat below a category, so a destination outside the archive counted
+      as being inside a folder: `cp P1 /Volumes/usb/` and `mv P1 /Volumes/usb/`
+      exited 2, telling the user to file the folder under a category it was
+      deliberately leaving. A file whose name merely looks prefixed was refused
+      the same way, so `P0007 scan.pdf` could not be filed into a subfolder at
+      all -- a file holds no prefix in allocation.
+
+      The refusal now needs a source that is a directory and a target inside the
+      archive. Nesting a folder deeper than a category there is still refused,
+      and a copy is judged by the entry it copies -- but not excused by it:
+      `cp P1 Project/P0001 Copy` made a second P0001 beside the source, which
+      then dropped out of `find`, `cd` and allocation. A move takes the number
+      with it, so only a move may skip its source; a copy leaves it in place,
+      where it still holds the prefix.
+
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/destination.py
+        - src/gwarchive/commands/move.py
+        - tests/test_move.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "renaming a subfolder no longer loses its number, so the next one does not reuse it"
+    description: |
+      `mv "Project/P0001 Alpha/P0001.01 Notes" "Meeting notes"` rewrote the name
+      to a bare `Meeting notes`: neither name regex matches a subfolder, so the
+      function fell through to the no-prefix branch and dropped `P0001.01`
+      along with the descriptor. The renamed folder then held no number at all,
+      and the next `mksub` in that parent handed `.01` out a second time -- two
+      subfolders claiming one identifier, and `find`/`cd` with no way to tell
+      them apart.
+
+      A subfolder now keeps `<parent>.<NN>` and replaces only its descriptor.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/naming.py
+        - tests/test_move.py
+        - tests/test_pure.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "an empty or whitespace-only name is refused instead of making a folder called `P0002 `"
+    description: |
+      `create P ""` created a folder whose name was the new prefix and a
+      trailing space: the identifier with no descriptor, invisible in a listing
+      and impossible to type, and its number spent. `mksub`, `rename` and
+      mv/cp's `--rename` accepted the same emptiness.
+
+      `name_problem` now reports an empty descriptor, so every command that
+      takes one refuses it with exit 2 before anything is allocated. A literal
+      destination is unaffected: `path=True` still allows what the path form
+      needs, and a blank destination there is refused by its own message.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/naming.py
+        - tests/test_pure.py
+        - tests/test_structure_cmds.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "shell-init bakes an absolute base path, so the functions work from any directory"
+    description: |
+      `shell-init --path gw` wrote the relative path into the emitted functions
+      verbatim. They are evaluated once and then run from whatever directory
+      each later shell starts in, so `gw` resolved under the cwd -- a different
+      place in every shell, and `~` was never expanded at all.
+
+      The path is expanded and made absolute before it is quoted into the
+      functions.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/shell.py
+        - tests/test_shell.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

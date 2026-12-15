@@ -1,0 +1,87 @@
+bug fix:
+  - title: "an unset search path let the child's shell search the folder"
+    description: |
+      The filtered PATH was only handed over when PATH was set. Launched
+      without PATH, the child got none, and macOS sh/bash fell back to a
+      search list ending in `.` -- the folder run_agent chdirs into -- so a
+      file planted there could run outside the sandbox.
+
+      The child now always gets the filtered PATH, falling back to the
+      system default when nothing survives.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a directory named like a prefix in the cwd could take over a selector"
+    description: |
+      A selector was tried as a path before as a prefix, so a directory named
+      `P1` left in the current folder stole `g agent P1` and `--approve` from
+      the archive's P0001, and a share of `P2` was refused as a relative path
+      whenever `P2/` existed there.
+
+      A selector that is a valid prefix is now always resolved as one, in both
+      the folder selector and shares.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a linked sibling could take over the on-disk name of the folder"
+    description: |
+      `_on_disk_name` matched directory entries to the folder's inode with
+      `entry.stat()`, which follows symlinks. After `g cp P0001 Project
+      --link`, the P0002 symlink sibling could match first, so launching from
+      inside P0001 used P0002's name and path.
+
+      Directory entries are now stat'ed without following symlinks.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "an absolute share typed in another case kept the typed spelling"
+    description: |
+      A folder selector is canonicalised to the on-disk spelling, but an
+      absolute share path was passed on as typed. On a case-insensitive
+      filesystem that handed the sandbox a path differing from the folder it
+      names, risking a silently narrower grant.
+
+      The share now takes the on-disk folder name too.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

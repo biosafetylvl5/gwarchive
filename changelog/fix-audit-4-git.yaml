@@ -1,0 +1,112 @@
+bug fix:
+  - title: "an unset hint no longer pastes a planted config key unquoted"
+    description: |
+      The suggested `git config --unset` command interpolated a key read from
+      the repository straight into shell text, so a key such as
+      `http.https://x/$(touch${IFS}PWNED).cookiefile` ran a command when the
+      hint was pasted.
+
+      Every unset hint now shell-quotes its key.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "an equals sign in an ordinary branch name no longer refuses the push"
+    description: |
+      The refusal for config subsections containing `=` covered every section,
+      so `git branch fix=1` -- whose tracking config git stores as
+      `branch.fix=1.remote` -- refused push and the whole offload batch, even
+      though no `-c` option ever needs to address that key.
+
+      The check now covers only the sections `untrusted_overrides` blanks:
+      `filter.`, `hook.`, `lfs.customtransfer.` and `lfs.extension.`.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a gitfile into another folder's repository is skipped"
+    description: |
+      A `.git` file or symlink in one folder naming another archive folder's
+      git directory made push write `gwarchive.git.repo` into that folder's
+      repository and push its history under the wrong name; `--wip` could even
+      write commit objects there.
+
+      Discovery now skips any repository whose common git directory resolves
+      outside the folder being processed. Submodules under the folder's own
+      `.git/modules` stay inside it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a local lfs url or committed lfsconfig can no longer redirect the lfs push"
+    description: |
+      git-lfs prefers `lfs.url` and `lfs.pushurl` from the repository's local
+      config or a committed `.lfsconfig` (worktree, index or HEAD) over the
+      push URL. The content went to whatever address those named, while the
+      run still reported `lfs: pushed` and Gitea kept only pointers.
+
+      Pre-flight now refuses local `lfs.url`, `lfs.pushurl`, `lfs.<url>.access`
+      and `remote.<name>.lfsurl`/`.lfspushurl`, and refuses a `.lfsconfig` that
+      sets them, before any transfer.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a config include that is a fifo is a repository error instead of a hang"
+    description: |
+      `git config --list` followed `include.path` to a FIFO and blocked
+      forever, discovery included and `--dry-run` included, stalling the whole
+      batch.
+
+      The config read and discovery's `rev-parse` now carry the configured
+      timeout, and a timeout turns into a repository error for that repository
+      alone.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

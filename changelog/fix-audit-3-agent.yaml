@@ -1,0 +1,76 @@
+bug fix:
+  - title: "a share through a symlinked ancestor was accepted when the category was spelled in another case"
+    description: |
+      A share must name one folder, and a lexical ancestor that is itself a
+      folder refuses it -- otherwise `vendor -> <archive root>` made
+      `<folder>/vendor/Project/P0002 Beta` look like a plain folder. That
+      ancestor test compared the category name as typed, so on a
+      case-insensitive filesystem `--with ".../project/P0001
+      Alpha/vendor/Project/P0002 Beta"` slipped through and granted P0002.
+
+      The test is now by inode: a real folder has no ancestor below the root
+      except its category, and one that does walked through a symlink whatever
+      its components are spelled.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "PATH filtering kept a symlinked entry inside the folder, and an empty result searched it"
+    description: |
+      The entries handed to the child were filtered only by where they
+      resolved, so `<folder>/.venv/bin` stayed when `.venv` was a symlink to a
+      directory outside the archive -- the entry still stands inside the folder
+      the agent can write. Both spellings are filtered now.
+
+      Two more holes: every entry filtered out gave the child `PATH=""`, which
+      searches the cwd -- the folder after the chdir -- so it falls back to
+      `os.defpath`; and `Path.resolve()` raises on a symlink loop under 3.11
+      and 3.12, so `os.path.realpath` is used. A binary that itself resolves
+      inside the archive is refused, and so is an absolute `command` that does.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "renaming a folder lost its approval, so a revoked folder launched without asking"
+    description: |
+      The approval store is keyed by absolute path, so `g mv`, `g rename` and
+      `g oldify` left the record under the old path and the next launch read
+      `absent` -- a blank slate. A folder whose `.access.toml` had been deleted
+      was `revoked` (a refusal) before the move and launched on the default
+      profile after it.
+
+      The record now travels with a real move (`agentconf.relocate_approval`,
+      called by the shared relocate step); a copy is a new thing and keeps
+      none, and a dry run writes nothing.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/agentconf.py
+        - src/gwarchive/commands/move.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

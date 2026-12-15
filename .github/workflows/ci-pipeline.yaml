@@ -112,7 +112,7 @@ jobs:
         run: uv run --no-default-groups --group release cz check --rev-range "$BASE_SHA..$HEAD_SHA"
 
   # ---------------------------------------------------------------------------
-  # Single matrix job — install once, then run pytest + docs + mypy
+  # Single matrix job — install once, then run pytest + mypy
   # ---------------------------------------------------------------------------
   test:
     runs-on: ubuntu-latest
@@ -137,29 +137,12 @@ jobs:
       # in an extra. Unlike tests.yaml this install is NOT from uv.lock -- it
       # resolves fresh, the way a pip user's install would.
       - name: Install package with all extras
-        run: uv pip install -e '.[doc,lint,test]' mypy
+        run: uv pip install -e '.[lint,test]' mypy
 
       - name: Run pytest
         run: python -m pytest
-
-      # Skipped, not failed, while the repository has no sphinx/ tree. The
-      # template's placeholder site was removed; this step picks up again as
-      # soon as a sphinx/conf.py exists.
-      - name: Build docs
-        if: (success() || failure()) && hashFiles('sphinx/conf.py') != ''
-        run: |
-          cd sphinx
-          make html
 
       - name: Run mypy
         if: (success() || failure()) && matrix.python-version == '3.13'
         # No path argument: [tool.mypy].files covers src, tests and scripts.
         run: mypy
-
-      - name: Upload documentation artifact
-        uses: actions/upload-artifact@v4
-        if: always() && matrix.python-version == '3.13' && hashFiles('sphinx/conf.py') != ''
-        with:
-          name: sphinx-docs
-          path: sphinx/_build/html/
-          retention-days: 3

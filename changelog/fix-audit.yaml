@@ -1,0 +1,763 @@
+bug fix:
+  - title: "push and offload given `.` from inside a folder upload each other's data to the wrong remote place"
+    description: |
+      `resolve_sync_targets` validated the selector against the resolved
+      path but returned the path as typed. A bare `.` -- the obvious way to
+      push the folder you are already standing in -- has an empty file name,
+      so the category was guessed as `Archive` and the prefix recorded as
+      empty: `push .` uploaded `remote/.<stamp>.tar.gz` and
+      `offload . --no-compress` copied the files loose into
+      `remote/Archive/`. The same happened to a symlink to a folder, whose
+      remote name came from the link rather than the folder it points at.
+
+      The returned folder is now the one built from the resolved path's
+      category and name, so `.` and symlinked selectors land at their real
+      `<Category>/<Prefix Name>` on the remote and record the right prefix.
+      The category-guessing helper that only existed to serve the unresolved
+      path is deleted.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/sync.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "offload re-reads each folder's tombstone, so a second shell cannot lose its version"
+    description: |
+      Every tombstone was read once, before the confirmation prompt. A
+      shell waiting at that prompt, or already working through an earlier
+      folder, then reached a folder another shell had offloaded in the
+      meantime: the folder held nothing but its tombstone, so it packed a
+      0-member archive (verification passes 0 == 0), and the version index
+      was rebuilt from the stale copy taken before the prompt. The other
+      shell's real version disappeared from the index -- `restore` brought
+      back an empty folder, and the default `--keep 1` could prune the real
+      object on the remote.
+
+      The non-dry-run loop now re-reads each folder's tombstone with the
+      same strict reader at the top of its turn and uses that value for
+      everything after. A folder that is now offloaded, or that holds no
+      files to archive, is skipped with the caption the pre-prompt check
+      already prints, so it is left alone and its index is untouched.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a share path inside a folder is refused, instead of being resolved to whatever it points at"
+    description: |
+      A shared path was resolved through symlinks, so a link inside a folder
+      approved as a grant of its target: with `data -> ../P0002 Beta`, the
+      folder's own `.access.toml` naming `/archive/Project/P0001 Alpha/data`
+      was approved as a share of P0002 Beta. Repointing `data` at P0003 Secret
+      left that text unchanged -- so the approval still read `ok` and the
+      agent was handed P0003 read-write without anyone agreeing to it.
+
+      A path share now has to name a folder by its own two components under
+      the archive root, judged without following any symlink, and the folder
+      it grants is built from those components rather than from the path as
+      typed. A path naming something inside a folder is refused with exit 2,
+      the same way the archive root and a category already were.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a repository can no longer name the program git runs for credentials"
+    description: |
+      `GIT_SAFETY` reset `credential.helper` so a repository's own config
+      could not name a credential program, but left `core.askPass` alone --
+      the same program by another name. `GIT_TERMINAL_PROMPT=0` covers a
+      terminal prompt, not askPass: git runs it as a helper, so a 401 from the
+      remote was enough. A repository in an archive folder could therefore make
+      `push --dry-run`, whose pre-flight `ls-remote` never writes anything,
+      execute a script of its choosing. Every git invocation now carries
+      `-c core.askPass=`. The user's own `GIT_ASKPASS` in the environment still
+      wins over config, which is theirs to set.
+
+      `core.gitProxy` was the other live one: `git://` runs it as a program,
+      a repository-local `url.<base>.insteadOf` is enough to reach that
+      transport from the URL we hand git, and no `-c core.gitProxy=` value
+      overrides a value from the repository's own config. No Gitea push URL is
+      `git://`, so `protocol.git.allow=never` refuses the transport outright,
+      alongside the existing `protocol.ext.allow=never`.
+
+      Checked and left alone: `core.pager` and `diff.external` never run
+      because stdout is a pipe and no diff command is issued;
+      `credential.<url>.helper` is already reset by the empty
+      `credential.helper`; `core.sshCommand` is handled by the ssh options;
+      `remote.<name>.uploadpack`/`receivepack` are read from the destination
+      repository, not the one being pushed.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/external.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+
+  - title: "A submodule's own clean filter no longer runs during pre-flight, dry run included"
+    description: |
+      `untrusted_overrides` disarmed the filter drivers defined in the
+      repository's own local config, but `git status` in the parent spawns a
+      status inside each submodule's worktree, and that one reads the
+      SUBMODULE's config -- a file this process never inspected. A submodule
+      with a local `filter.<name>.clean` and a `.gitattributes` selecting it
+      ran that command of its choosing on every `push`, including under
+      `--dry-run`, which is documented as read-only. Reproduced: the marker
+      file existed after a successful dry run.
+
+      `_status` now passes `--ignore-submodules=dirty`, so git reports a
+      moved submodule commit but never looks inside a submodule's worktree.
+      Dirty content there was never part of `--wip`, which records only the
+      submodule's commit pointer, so nothing that was pushed changes.
+
+      Checked for the same reach: `for-each-ref`, `cat-file`, `merge-base`,
+      `read-tree`, `write-tree`, `commit-tree`, `rev-parse`, `var`,
+      `ls-files`, `config` and `check-ref-format` never touch a worktree;
+      `add -A` against the temporary `--wip` index records the submodule's
+      commit as one entry without descending into it (verified: no filter
+      run); `push`,
+      `lfs push` and `ls-remote` send refs and objects only. `status` was the
+      only command that recursed.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "extraction no longer rewrites a file outside the folder through a hard link"
+    description: |
+      `extract_archive` handed each member to `tarfile`, which opens an
+      existing target with `'wb'` -- truncating it in place. In a tree made
+      with `cp -al`, or any folder holding a hard link planted from outside,
+      pulling an archive that carried the same name rewrote the SHARED inode:
+      the bytes of a file outside the folder changed, silently and from a
+      command documented as writing only into that folder.
+
+      `_vet_member`'s `resolve()` check cannot catch this, because a hard link
+      is not a path that leads elsewhere; it is the same file. A regular-file
+      member whose target already exists is now unlinked before it is
+      extracted, so the archive's bytes land on a new inode. A directory of
+      that name is left alone, since extracting into it is what is wanted.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a loose push and pull now leave the cache folder off the remote, contents included"
+    description: |
+      `RCLONE_EXCLUDES` carried `.gwarchive-*`, and rclone's `*` stops at a
+      `/`: the pattern excluded a file of that name but still uploaded
+      everything under `.gwarchive-cache/`. A `--no-compress` push therefore
+      put local cache junk on the remote, and a `pull --no-compress` brought
+      it back -- the opposite of what the compressed path does, which prunes
+      the namespace by path component.
+
+      `.gwarchive-*/**` is added beside it, so the directory and its contents
+      are dropped. The test that was meant to pin this matched the patterns
+      with `fnmatch`, whose `*` does cross `/`; it now follows rclone's rule
+      and, where rclone is installed, runs the real binary against a temp
+      tree.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/external.py
+        - tests/test_agent_roundtrip.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a folder moved inside another no longer hides its prefix from lookups and allocation"
+    description: |
+      `mv P0002 P0001` nested one prefixed folder inside another, and `cp`
+      into a prefix destination buried the copy the same way. `find`, `cd`
+      and `allocate_number` scan only a category's own level, so the buried
+      folder was invisible while its number stayed in use: the next `create`
+      issued P0002 a second time, `gcd P2` found only the new folder, and
+      moving the old one back was refused as taken.
+
+      `check_prefix_available` now refuses a move or copy whose target would
+      carry a prefix below the category level, exiting 2 with a hint to file
+      it under a category instead. Dry runs run the same guard, so they
+      predict the refusal. Subfolders (`P0001.01 X`) and unprefixed names are
+      untouched.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/destination.py
+        - src/gwarchive/commands/move.py
+        - tests/test_move.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "classification in a partial clone no longer lazy fetches, so a server commit missing locally reads as unknown"
+    description: |
+      In a `--filter=blob:none` clone, `git cat-file --batch-check` fetched a
+      server sha that was missing locally from the promisor remote, writing a
+      new pack into `.git` during pre-flight and `--dry-run`. The object then
+      answered "present", so a commit this repository never fetched was
+      classified `diverged` instead of `unknown` -- the state that refuses the
+      ref precisely because fetching would write into a repository about to be
+      offloaded.
+
+      Every local git command now runs with `GIT_NO_LAZY_FETCH=1`, which makes
+      `_git`'s "cannot stall on a network" true again. It is scoped to the
+      local commands, not to pushes: pushing from a partial clone legitimately
+      fetches the objects it has to send. git 2.45 honours the variable, older
+      releases ignore it.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "an empty nested git directory no longer makes the parent repository be pushed twice"
+    description: |
+      `discover` ran `git rev-parse` in each candidate directory without a
+      ceiling, so where the nested `.git` was unusable -- an empty directory,
+      or one whose refs `--no-compress` rclone dropped because it only ever
+      copied pack files -- git walked up and answered with the enclosing
+      repository's git dir. The parent was then pushed as both `p0001` and
+      `p0001--sub`, the two stored names overwrote each other in the one
+      `.git/config`, and every later run saw a shared stored name: push exited
+      1 and offload was refused for good.
+
+      The probe now runs with `GIT_CEILING_DIRECTORIES` set to the candidate's
+      parent, so a broken `.git` fails as "not a readable git repository"
+      instead of resolving to an ancestor. A candidate that resolves to a git
+      dir already claimed by another path -- a symlinked `.git`, or a `.git` file
+      naming an unrelated repository -- is now skipped as that repository
+      rather than becoming a second, colliding name.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a commit on a detached head counts as dirty, so it is not silently left behind"
+    description: |
+      `classify` compares branches and tags, and `_status` looked only at the
+      working tree. A repository detached with `git checkout --detach` and
+      committed to therefore read "main equal" with a clean tree: push said
+      up to date, the commit was sent nowhere, and offload's
+      uncommitted-changes warning stayed silent while the server copy missed
+      the work. A HEAD reachable from no branch or tag now marks the
+      repository dirty, so the `(add --wip)` hint appears and `--wip` sends
+      the commit as the wip commit's parent. An unborn HEAD marks nothing.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "pull and restore name the member they could not unpack instead of printing a traceback"
+    description: |
+      `extract_archive` unlinked and wrote each member with no OSError
+      handling, so anything the filesystem refused -- a read-only file or
+      directory, a local file sitting where the archive has a directory, or a
+      disk that filled up -- escaped `archive.extract` as a raw exception.
+      `pull --yes` and `restore --yes` printed a Typer traceback and exited
+      with the folder half overwritten, naming neither the member nor the
+      cause.
+
+      Each member's unlink and write is now wrapped like `create_archive`
+      already wrapped packing: the failure becomes a message naming the
+      member and the folder, with the OS reason, and a hint that the recorded
+      remote copy is untouched -- the tombstone has not been cleared at this
+      point -- so fixing the permission and retrying the same command
+      finishes the unpack.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "offload keeps deleting the batch when the filesystem refuses to remove a file"
+    description: |
+      The delete step ran after the tombstone already said offloaded, and
+      called `Path.unlink` with no OSError handling. A read-only directory,
+      a busy mount, or a file removed by another process in the meantime
+      escaped as a raw exception: `--json` printed nothing, the operator got
+      no message, and every folder later in the batch went unprocessed even
+      though it had already been copied to the remote.
+
+      Each unlink is now wrapped: a file that is already gone counts as
+      deleted, and any other refusal adds the path to the existing leftovers
+      list, so it is reported by the warning that already covers a file
+      edited after the snapshot, and the batch carries on. The rmdir of an
+      emptied directory already tolerated a refusal.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/sync.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "offload dry run promises an offload the real run refuses for want of scratch space"
+    description: |
+      `offload --dry-run` printed `Would offload` for a folder the real run
+      then refused with "Not enough scratch space": the guard that measures
+      the staging volume was skipped whenever `--dry-run` was set, so the
+      prediction and the run disagreed in the one direction that matters.
+
+      The check now runs in both modes. It only stats free space, so a dry
+      run still creates nothing. `push` stages from the same directory but
+      has no such guard in either mode, so it has no dry-run asymmetry to fix.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/upload.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "verify --json with --quarantine prompts, so the parser gets an empty stdout"
+    description: |
+      `verify --quarantine --json` without `--yes` asked "Move them?" on
+      stderr while stdout stayed empty: the run scanned everything, then a
+      script parsing the report got nothing to parse. The other prompting
+      commands refuse up front through `refuse_unanswerable_prompt`; verify
+      never did.
+
+      It now does, before any collection or move and whether or not a stray
+      turns up -- a nightly run that only refused on the night it mattered
+      would lose that night. A `--dry-run` is exempt because it never
+      prompts: the dry-run branch short-circuits the confirmation.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/verify.py
+        - tests/test_verify.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+
+  - title: "approve records only what the human confirmed"
+    description: |
+      `agent --approve` printed the folder's `.access.toml` and recorded the
+      approval in the same step, so whatever an agent had written since the
+      user's `--show` was approved unseen: the contents only appeared on the
+      way to being trusted. It now prints them, asks for confirmation on
+      stderr, and records nothing if the answer is no -- exiting non-zero.
+      There is deliberately no `--yes`, which would undo the refusal of
+      `--json` and `--quiet`.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+
+  - title: "a planted binary in the folder cannot answer a relative PATH entry"
+    description: |
+      The command was resolved with `shutil.which(argv[0])` over the whole of
+      `PATH`, then made absolute against the cwd. Running `g agent` from
+      inside the folder -- the ordinary case, since the folder is where you
+      work -- meant the cwd WAS the agent-writable folder, so a relative PATH
+      entry such as `bin`, `.`, `./node_modules/.bin` or an empty element
+      matched the folder's own planted `bin/<command>`; resolving it made
+      that absolute, and the planted binary was launched as the user with no
+      sandbox at all. The earlier fix only covered `run_agent`'s chdir, not a
+      cwd that was already the folder.
+
+      Only absolute `PATH` entries are searched now, so a relative entry
+      cannot match anything. A `command` that is itself a relative path --
+      `./tool` -- is refused with exit 2 instead of being resolved against
+      the cwd, for the same reason: after folder resolution the cwd is the
+      folder.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - AGENTS.md
+        - src/gwarchive/commands/agent.py
+        - tests/test_agent_cmd.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+
+  - title: "the reserved metadata namespace is matched in any case"
+    description: |
+      `_reserved_member` compared the member name case-sensitively, and a
+      default APFS volume does not: `.GWARCHIVE-offload.json` is the tombstone
+      file, so a tar member of that name passed the extract filter and wrote
+      over the real record of where the folder's bytes are. The same check
+      guards the packing filter, the staging walk and the remote delete walk,
+      so an upper-case `.GWARCHIVE-cache/` was packed and uploaded too.
+
+      Names are folded before the comparison now, and the two lowercase
+      patterns are asserted as such at import. `RCLONE_EXCLUDES` gained
+      `--ignore-case`, since rclone's filters are case-sensitive by default and
+      would otherwise have disagreed with the other two mechanisms.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - changelog/fix-audit.yaml
+        - src/gwarchive/external.py
+        - src/gwarchive/naming.py
+        - tests/test_agent_roundtrip.py
+        - tests/test_tarball.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+
+  - title: "extraction on python 3.11.0 to 3.11.3 clamps member modes"
+    description: |
+      Those patch releases predate `tarfile.data_filter`, so the extraction
+      fallback applied member modes verbatim: a set-user-id or set-group-id
+      bit survived a restore, and a directory member stored as 0o555 was
+      created read-only, after which its own children failed to extract and
+      the restore died.
+
+      The fallback now copies the member and clamps it first, matching the mode
+      rule in CPython's `tarfile._get_filtered_attrs`: files lose the high bits
+      and group/other write, keep owner read/write, and lose every execute bit
+      when the owner cannot execute; directories get 0o755.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - changelog/fix-audit.yaml
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a plain find walks one level, and `--files` no longer dies on a dangling link"
+    description: |
+      `find` without `--recursive` or `--depth` walked the whole category
+      recursively -- every file under every folder, `node_modules` included --
+      and then discarded everything deeper than one level. On a 100k-file
+      archive that was 0.62s to answer a question `iterdir()` answers in 0.10s.
+      The walk is now chosen up front; `--depth` still recurses, so it still
+      pays for the tree it searches.
+
+      The same loop tested `is_dir()` to decide whether an entry could match,
+      and a broken symlink is not a directory, so `--files` let it through to
+      `stat()`, which follows the link and raised FileNotFoundError: a
+      traceback instead of results. The modified time now comes from `lstat()`,
+      which reports the link's own timestamp and cannot fail on a dangling one.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - changelog/fix-audit.yaml
+        - src/gwarchive/commands/browse.py
+        - tests/test_browse.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+
+  - title: "offload reserves scratch space for the tar header of every file"
+    description: |
+      The scratch-space guard sized its need as payload bytes plus whatever
+      `--wip` would write, and the module docstring said it also counted 512
+      bytes per member -- but the code never did. A folder of empty files
+      therefore measured as need=0, so offload passed the check with almost no
+      free space and then died on ENOSPC with the archive half written. The
+      file count `compute_folder_stats` already returns is now charged a tar
+      header each. The docstring is corrected to say it counts files, not
+      directories.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - changelog/fix-audit.yaml
+        - src/gwarchive/commands/upload.py
+        - src/gwarchive/sync.py
+        - tests/test_push_offload.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+
+  - title: "hints quote the paths and names they tell you to type"
+    description: |
+      Every hint is a command to copy and run, and the ones that echo back a
+      path, folder name or selector interpolated it unquoted: `mv my notes.txt`
+      advised `gwarchive mv .../my notes.txt .../Inbox Two --force`, which the
+      shell splits into four arguments. Names carrying `$`, `;` or quotes were
+      worse. Two places hand-quoted with `"`, which breaks on a `"` or a `$`
+      of its own -- `rename`'s suggested new name and the `chmod -R` advice
+      after a failed pack or unpack. Every user-derived value in a hint now
+      goes through `shlex.quote`, leaving the text unchanged for names that
+      need no quoting.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - changelog/fix-audit.yaml
+        - src/gwarchive/commands/agent.py
+        - src/gwarchive/commands/browse.py
+        - src/gwarchive/commands/download.py
+        - src/gwarchive/commands/move.py
+        - src/gwarchive/commands/upload.py
+        - src/gwarchive/destination.py
+        - src/gwarchive/gitrepo.py
+        - src/gwarchive/paths.py
+        - src/gwarchive/sync.py
+        - src/gwarchive/tarball.py
+        - tests/test_move.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a push uploads large-file objects for the commits it classified, not for every local ref"
+    description: |
+      The large-file upload ran `git lfs push --all <url>` with no refs, which
+      means every local ref as it is at push time, not the shas the pre-flight
+      had just classified. A branch rewritten or reset between classification
+      and the push therefore uploaded the objects of whatever it pointed at
+      then: the server held the pushed commit with its objects missing, and
+      objects for refs nobody chose to send went up as well. A working-tree
+      commit then needed a second call of its own.
+
+      One call now names the shas chosen at pre-flight -- the pushed and
+      forced refs' local commits, plus the `--wip` commit -- so `--all` covers
+      exactly what those commits reach. When there is nothing to send the
+      upload is skipped entirely, because `--all` with no refs falls back to
+      every local ref.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - changelog/fix-audit.yaml
+        - src/gwarchive/gitrepo.py
+        - tests/test_git.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a failed tagging call leaves an orphan repository that every later run refuses"
+    description: |
+      `Forge.create` made the repository private, then tagged it. When the
+      topic call failed it raised, and the repository stayed on the server
+      untagged. The ownership check treats a missing topic as a foreign copy
+      -- which it must, the topic is the security boundary -- so every later
+      run refused that name as "not a gwarchive copy", and only a manual
+      delete on the server cleared it. A push that hit a brief server fault
+      left a name that only a manual delete could free again.
+
+      The failed tag now deletes the repository it just created: it is ours,
+      private, empty and seconds old. The error says which happened -- that
+      the new repository was removed, or, when the delete itself failed too,
+      that the owner must delete it on the server before retrying. A failure
+      of the cleanup never replaces the original error.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/forge.py
+        - tests/test_git.py
+        - changelog/fix-audit.yaml
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "create and mksub hand the same number to two shells running at once"
+    description: |
+      Allocation scans the tree for the next free number and then makes the
+      folder. Two shells that scan in the same instant therefore got the same
+      number, and both `ensure_directory` calls succeeded because the names
+      differed -- `P0003 Alpha` next to `P0003 Zed`, both permanent, which
+      makes the prefix ambiguous and every later command that resolves it
+      fail. Nothing held a lock, and no mkdir ever saw the collision.
+
+      Both commands now re-check the number after making the folder. If
+      another folder carries it, the one whose name sorts later is the loser:
+      it removes its own still-empty folder and allocates again, so exactly one
+      side keeps the number and the retry cannot ping-pong. `os.rmdir` rather
+      than a recursive delete, so a folder something has already written into
+      is kept and reported instead of being destroyed. A pre-existing folder of
+      the same name is never ours to remove, and the retry is bounded at five
+      rounds. The two race tests plant the competing folder between the scan
+      and the recheck.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/structure.py
+        - src/gwarchive/paths.py
+        - tests/test_structure_cmds.py
+        - changelog/fix-audit.yaml
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+
+removal:
+  - title: "the `doc` extra and the docs build are gone"
+    description: |
+      The `sphinx/` tree and the `docs/` directory were deleted a while ago,
+      but the machinery around them was not. `gwarchive[doc]` still resolved
+      to sphinx, myst-parser, sphinx-rtd-theme and sphinx-copybutton -- four
+      packages installed on every leg of ci-pipeline.yaml's test matrix for a
+      "Build docs" step gated on `hashFiles('sphinx/conf.py')`, a condition
+      that could never be true. The extra is gone from published metadata, so
+      `pip install gwarchive[doc]` now fails as it should have all along, and
+      the docs build and its artifact upload are gone from CI.
+
+      Also removed: the `Docs edited or not needed` workflow, which asserted on
+      changes under `sphinx/`; `/docs` in the sdist allowlist; and
+      PLAN-GIT.md, a draft for a `git` command group that was built differently
+      (git pushes happen inside `push`/`offload` through `gitrepo` and
+      `forge`). The nix note in AGENTS.md said no CI job runs nix, which
+      nix.yaml has made false; it now points at nix.yaml and keeps the advice
+      to run `nix build` locally first.
+    files:
+      added: []
+      deleted:
+        - PLAN-GIT.md
+        - .github/workflows/check-if-docs-added.yaml
+      modified:
+        - changelog/fix-audit.yaml
+        - pyproject.toml
+        - uv.lock
+        - .github/workflows/ci-pipeline.yaml
+        - .github/workflows/nix.yaml
+        - AGENTS.md
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+

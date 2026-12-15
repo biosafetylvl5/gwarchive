@@ -3,6 +3,8 @@
 Fixtures live in conftest.py.
 """
 
+import os
+import shlex
 from pathlib import Path
 
 import pytest
@@ -41,15 +43,18 @@ def test_errors_go_to_stderr_and_stdout_stays_clean(archive: Path) -> None:
 
 
 def test_no_traceback_when_copying_onto_an_existing_folder(archive: Path) -> None:
-    """This used to raise a raw FileExistsError."""
-    run("create", "M", "Assets", "--path", archive)
-    run("create", "P", "Alpha", "--path", archive)
-    result = run("cp", "M0001", "P0001", "--path", archive)
-    assert result.exit_code == 0
-    again = run("cp", "M0001", "P0001", "--path", archive)
-    assert again.exit_code == 1
-    assert "Traceback" not in (again.stderr + again.stdout)
-    assert "already exists" in again.stderr
+    """This used to raise a raw FileExistsError.
+
+    Unprefixed, in a literal folder: a prefixed source may not be buried inside
+    another folder, and the prefix guard would refuse before copytree runs.
+    """
+    (archive / "Inbox").mkdir()
+    (archive / "Shared" / "Inbox").mkdir(parents=True)
+    result = run("cp", archive / "Inbox", "Shared/", "--path", archive)
+    assert result.exit_code == 1
+    assert "Traceback" not in (result.stderr + result.stdout)
+    assert "already exists" in result.stderr
+    assert (archive / "Inbox").is_dir()
 
 
 def test_rename_command_exists_and_keeps_the_prefix(archive: Path) -> None:
@@ -71,6 +76,25 @@ def test_mv_refuses_to_overwrite(archive: Path) -> None:
     assert (archive / "stray.txt").is_file()
 
 
+def test_the_force_hint_is_a_command_that_runs_as_printed(archive: Path) -> None:
+    """The hint is pasted into a shell, so a space in either argument must survive it.
+
+    Interpolated raw, `mv my notes.txt` split the hint into two arguments and
+    ran something else entirely.
+    """
+    (archive / "my notes.txt").write_text("new")
+    (archive / "Inbox Two").mkdir()
+    (archive / "Inbox Two" / "my notes.txt").write_text("old")
+    source = archive / "my notes.txt"
+    destination = archive / "Inbox Two"
+    result = run("mv", source, destination, "--path", archive)
+    assert result.exit_code == 1
+    line = next(one for one in result.stderr.splitlines() if "--force" in one)
+    command = line.split("try:", 1)[1].strip()
+    assert shlex.quote(str(destination)) in line
+    assert shlex.split(command) == ["gwarchive", "mv", str(source), str(destination), "--force"]
+
+
 def test_mv_force_overwrites(archive: Path) -> None:
     (archive / "stray.txt").write_text("new")
     (archive / "Archive" / "stray.txt").write_text("old")
@@ -87,6 +111,25 @@ def test_mv_refuses_a_move_that_would_duplicate_a_prefix(archive: Path) -> None:
     result = run("mv", archive / "Project" / "P0001 Alpha", "Archive", "--path", archive)
     assert result.exit_code == 1
     assert (archive / "Project" / "P0001 Alpha").is_dir()
+
+
+def test_mv_refuses_to_bury_a_folder_inside_another(archive: Path) -> None:
+    """`mv P2 P1` used to nest P0002 Two inside P0001 One.
+
+    Lookup and allocation scan only a category's own level, so the buried
+    folder was invisible: the next create reissued P0002, `gcd P2` found only
+    the new one, and moving the original back was refused as taken.
+    """
+    run("create", "P", "One", "--path", archive)
+    run("create", "P", "Two", "--path", archive)
+    for extra in ((), ("--dry-run",)):
+        result = run("mv", "P2", "P1", *extra, "--path", archive)
+        assert result.exit_code == 2
+        assert "inside a folder, not a category" in result.stderr
+    assert (archive / "Project" / "P0001 One").is_dir()
+    assert (archive / "Project" / "P0002 Two").is_dir()
+    assert run("create", "P", "Three", "--path", archive).exit_code == 0
+    assert (archive / "Project" / "P0003 Three").is_dir()
 
 
 def test_mv_dry_run_leaves_the_filesystem_alone(archive: Path) -> None:
@@ -151,12 +194,17 @@ def test_oldify_rejects_a_bad_date(archive: Path) -> None:
     assert "Invalid date format" in result.stderr
 
 
-def test_cp_into_a_prefix_destination(archive: Path, folder: Path) -> None:
-    """'cp foo P0001' used to create a literal ./P0001 directory."""
+def test_cp_into_a_prefix_destination_is_refused(archive: Path, folder: Path) -> None:
+    """'cp foo P0001' first created a literal ./P0001 directory; once that was
+    fixed it buried the copy inside P0001, where no lookup or allocation scan
+    could see it -- so M0001 could be issued again and the copy was unfindable.
+    """
     run("create", "M", "Assets", "--path", archive)
     result = run("cp", "M1", "P1", "--path", archive)
-    assert result.exit_code == 0
-    assert (folder / "M0001 Assets").is_dir()
+    assert result.exit_code == 2
+    assert "inside a folder, not a category" in result.stderr
+    assert (archive / "Material" / "M0001 Assets").is_dir()
+    assert not (folder / "M0001 Assets").exists()
     assert not (archive / "P0001").exists()
 
 
@@ -535,3 +583,242 @@ def test_rename_still_takes_brackets_unicode_and_emoji(archive: Path) -> None:
     name = "[final] 東京 👨\u200d👩\u200d👧 – v2"
     assert run("rename", "P1", name, "--path", archive).exit_code == 0
     assert (archive / "Project" / f"P0001 {name}").is_dir()
+
+
+@pytest.mark.parametrize("verb", ["cp", "mv"])
+def test_a_folder_can_leave_the_archive_for_a_path_outside_it(
+    archive: Path, tmp_path: Path, verb: str
+) -> None:
+    """The bury guard only asked whether the target sat below a category, so a
+    destination outside the archive counted as inside a folder: `cp P1 /Volumes/usb/`
+    was refused for burying a prefix where no category, and no scan, exists.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    result = run(verb, "P1", f"{outside}{os.sep}", "--path", archive)
+    assert result.exit_code == 0, result.stderr
+    assert (outside / "P0001 Alpha").is_dir()
+    if verb == "mv":
+        assert not (archive / "Project" / "P0001 Alpha").exists()
+
+
+def test_a_file_named_like_a_prefix_can_be_filed_into_a_subfolder(archive: Path, tmp_path: Path) -> None:
+    """A file's name is not an identifier: `P0007 scan.pdf` holds no prefix in
+    allocation, so refusing it as a buried folder made a scan named after a
+    number impossible to file.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    run("mksub", "P1", "Notes", "--path", archive)
+    subfolder = archive / "Project" / "P0001 Alpha" / "P0001.01 Notes"
+    (tmp_path / "P0007 scan.pdf").write_text("scan")
+    result = run("mv", tmp_path / "P0007 scan.pdf", subfolder, "--path", archive)
+    assert result.exit_code == 0, result.stderr
+    assert (subfolder / "P0007 scan.pdf").is_file()
+
+
+def test_renaming_a_subfolder_keeps_its_own_number(archive: Path) -> None:
+    """`mv` on a subfolder dropped `.01` as well as the parent prefix: the
+    rewritten name matched neither folder regex, and the next mksub handed
+    `.01` out a second time.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    run("mksub", "P1", "Notes", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    assert run("mv", folder / "P0001.01 Notes", "Meeting notes", "--path", archive).exit_code == 0
+    assert (folder / "P0001.01 Meeting notes").is_dir()
+    run("mksub", "P1", "Second", "--path", archive)
+    assert (folder / "P0001.02 Second").is_dir()
+
+
+def test_a_copy_cannot_reuse_the_prefix_its_source_still_holds(archive: Path) -> None:
+    """A copy leaves the source where it is, so the number is not free.
+
+    `cp P1 Project/P0001 Copy` made a second P0001 and the source dropped out
+    of every lookup: the guard had skipped the source as "the folder being
+    moved", which is only true of mv.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    target = archive / "Project" / "P0001 Copy"
+    result = run("cp", "P1", target, "--path", archive)
+    assert result.exit_code == 1
+    assert "already taken" in result.stderr
+    assert not target.exists()
+    assert (archive / "Project" / "P0001 Alpha").is_dir()
+
+
+def test_copying_a_subfolder_allocates_a_new_subnumber(archive: Path) -> None:
+    """`cp "P0001.01 Notes" Copy` made a second P0001.01: the fresh-number
+    branch knew only top-level prefixes, so the copy reused the source's
+    sub-number and verify then reported two .01 subfolders.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    run("mksub", "P1", "Notes", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    result = run("cp", folder / "P0001.01 Notes", "Copy", "--path", archive)
+    assert result.exit_code == 0, result.stderr
+    assert sorted(p.name for p in folder.iterdir()) == ["P0001.01 Notes", "P0001.02 Copy"]
+    assert run("verify", "--path", archive).exit_code == 0
+
+
+@pytest.mark.parametrize("verb", ["mv", "cp"])
+def test_the_bury_hint_names_the_source_it_would_file(archive: Path, tmp_path: Path, verb: str) -> None:
+    """The hint interpolated the target's prefix, so an outside `P0002 Notes`
+    was told to move whatever unrelated folder happened to hold P0002 -- and a
+    copy was told to move the original it was copying, not the copy's source.
+    """
+    run("create", "P", "Beta", "--path", archive)
+    run("create", "P", "Alpha", "--path", archive)
+    outside = tmp_path / "outside" / "P0002 Notes"
+    outside.mkdir(parents=True)
+    result = run(verb, outside, archive / "Project" / "P0001 Beta", "--path", archive)
+    assert result.exit_code == 2
+    assert f"{verb} {shlex.quote(str(outside))} Archive" in result.stderr
+
+
+@pytest.mark.parametrize("verb", ["mv", "cp"])
+def test_dot_source_from_inside_a_folder_relocates_that_folder(
+    archive: Path, folder: Path, monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    """`mv . Archive --force` from inside a folder used to resolve `.` to a
+    Path whose `.name` is "", targeting the category directory itself and
+    rmtree-ing it under --force.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    monkeypatch.chdir(folder)
+    result = run(verb, ".", "Archive", "--force", "--path", archive)
+    assert result.exit_code == 0, result.stderr
+    assert (archive / "Archive").is_dir()
+    assert (archive / "Project").is_dir()
+    if verb == "mv":
+        assert not folder.exists()
+        assert (archive / "Archive" / "P0001 Alpha" / "doc.txt").is_file()
+    else:
+        assert folder.is_dir()
+        assert (archive / "Archive" / "A0001 Alpha" / "doc.txt").is_file()
+
+
+def test_a_failed_approval_relocation_reports_cleanly_after_the_move(archive: Path, folder: Path) -> None:
+    """An unwritable approval store used to escape as a traceback after the
+    folder moved, with no 'Moved' line at all.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    state = Path(os.environ["XDG_STATE_HOME"]) / "gwarchive"
+    state.mkdir(parents=True)
+    store = state / "agent-approvals.json"
+    store.write_text(f'{{"{folder.resolve()}": {{"digest": "x"}}}}\n')
+    state.chmod(0o500)
+    try:
+        result = run("mv", "P1", "Archive", "--path", archive)
+    finally:
+        state.chmod(0o700)
+    assert result.exit_code == 1
+    assert "Traceback" not in (result.stderr + result.stdout)
+    assert "Moved" in result.stdout
+    assert "Could not carry its agent approval" in result.stderr
+    assert (archive / "Archive" / "P0001 Alpha").is_dir()
+
+
+def test_a_symlinked_base_still_refuses_to_bury_a_folder(
+    archive: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With GWARCHIVE_BASE a symlink, string rel() called a real target
+    outside the archive, so a prefixed folder was buried in another folder.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    run("create", "P", "Beta", "--path", archive)
+    link = tmp_path / "link"
+    link.symlink_to(archive, target_is_directory=True)
+    monkeypatch.setenv("GWARCHIVE_BASE", str(link))
+    target = archive / "Project" / "P0002 Beta"
+    result = run("mv", "P1", f"{target}{os.sep}")
+    assert result.exit_code == 2
+    assert "would sit inside a folder" in result.stderr
+    assert (archive / "Project" / "P0001 Alpha").is_dir()
+
+
+def test_a_case_variant_base_still_refuses_moving_a_folder_into_itself(
+    archive: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A base typed in another case made resolve() text comparisons miss that
+    the target was inside the source, and shutil.move nested it in itself.
+    """
+    if not _fs_is_case_insensitive(archive):
+        pytest.skip("requires a case-insensitive filesystem")
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    sub = folder / "sub"
+    sub.mkdir()
+    monkeypatch.setenv("GWARCHIVE_BASE", str(archive).upper())
+    result = run("mv", "P1", f"{sub}{os.sep}")
+    assert result.exit_code == 1
+    assert "inside itself" in result.stderr
+    assert not (sub / "P0001 Alpha").exists()
+    assert folder.is_dir()
+
+
+def test_a_case_variant_source_does_not_block_its_own_move(
+    archive: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source path typed in another case failed its own prefix guard with
+    'already taken by' the folder being moved.
+    """
+    if not _fs_is_case_insensitive(archive):
+        pytest.skip("requires a case-insensitive filesystem")
+    run("create", "P", "Alpha", "--path", archive)
+    folder = archive / "Project" / "P0001 Alpha"
+    monkeypatch.setenv("GWARCHIVE_BASE", str(archive).upper())
+    result = run("mv", str(folder), "Archive")
+    assert result.exit_code == 0, result.stderr
+    assert (archive / "Archive" / "P0001 Alpha").is_dir()
+    assert not (archive / "Project" / "P0001 Alpha").exists()
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (("cp", "Notes", "P2"), "P0002.01 Notes"),
+        (("mv", "Notes", "P2"), "P0002.01 Notes"),
+        (("cp", "Notes", "P2", "--rename", "Renamed"), "P0002.01 Renamed"),
+    ],
+)
+def test_a_subfolder_filed_into_another_folder_gets_its_prefix(
+    archive: Path, args: tuple[str, ...], expected: str
+) -> None:
+    """A subfolder copied or moved into another folder kept the old parent's
+    prefix, so verify flagged it as carrying another folder's prefix.
+    """
+    run("create", "P", "Alpha", "--path", archive)
+    run("create", "P", "Beta", "--path", archive)
+    run("mksub", "P1", "Notes", "--path", archive)
+    sub = archive / "Project" / "P0001 Alpha" / "P0001.01 Notes"
+    verb, _, destination, *rest = args
+    result = run(verb, str(sub), destination, *rest, "--path", archive)
+    assert result.exit_code == 0, result.stderr
+    assert (archive / "Project" / "P0002 Beta" / expected).is_dir()
+    assert run("verify", "--path", archive).exit_code == 0
+
+
+def test_a_subfolder_without_a_descriptor_is_filed_without_a_trailing_space(archive: Path) -> None:
+    run("create", "P", "Alpha", "--path", archive)
+    run("create", "P", "Beta", "--path", archive)
+    sub = archive / "Project" / "P0001 Alpha" / "P0001.01"
+    sub.mkdir()
+    result = run("mv", str(sub), "P2", "--path", archive)
+    assert result.exit_code == 0, result.stderr
+    assert [p.name for p in (archive / "Project" / "P0002 Beta").iterdir()] == ["P0002.01"]
+
+
+def test_the_bury_hint_is_omitted_when_the_source_is_already_in_a_category(
+    archive: Path,
+) -> None:
+    """`mv A1 P2` hinted `mv '<archive>/Archive/A0001 Old1' Archive`, which
+    then failed as 'Source and destination are the same'.
+    """
+    run("create", "A", "Old1", "--path", archive)
+    run("create", "P", "Alpha", "--path", archive)
+    run("create", "P", "Beta", "--path", archive)
+    result = run("mv", "A1", "P2", "--path", archive)
+    assert result.exit_code == 2
+    assert "would sit inside a folder" in result.stderr
+    assert "try:" not in result.stderr

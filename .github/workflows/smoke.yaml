@@ -65,22 +65,24 @@ jobs:
         run: |
           set -euo pipefail
           tmp=$(mktemp -d)
+          # Outside the archive: push refuses a remote inside it (exit 2).
+          remote="$(mktemp -d)/remote"
           export GWARCHIVE_CODEC=gzip
           uv run gwarchive init --path "$tmp"
           uv run gwarchive create P "Alpha" --path "$tmp"
           echo body > "$tmp/Project/P0001 Alpha/doc.txt"
-          uv run gwarchive push P1 --remote "$tmp/remote" --dry-run --json --path "$tmp" \
+          uv run gwarchive push P1 --remote "$remote" --dry-run --json --path "$tmp" \
             > "$tmp/out.json"
           python3 -c "import json,sys; d=json.load(open(sys.argv[1]))[0]; \
             assert d['archive'] is None and d['dry_run'] is True, d" "$tmp/out.json"
-          uv run gwarchive push P1 --remote "$tmp/remote" --dry-run --path "$tmp" | grep -q 'tar.gz'
+          uv run gwarchive push P1 --remote "$remote" --dry-run --path "$tmp" | grep -q 'tar.gz'
           # Dry-run must not transfer, stage, or leave a tombstone behind.
-          test ! -e "$tmp/remote"
+          test ! -e "$remote"
           test ! -e "$tmp/Project/P0001 Alpha/.gwarchive-offload.json"
           # A dry-run restore of a folder with no archive block takes the
           # per-file mirror path, which is what this asserts -- not the
           # archive path the leg's name describes.
-          uv run gwarchive restore P1 --remote "$tmp/remote" --dry-run --path "$tmp"
+          uv run gwarchive restore P1 --remote "$remote" --dry-run --path "$tmp"
       - name: verify fails an archive with duplicate prefixes
         run: |
           set -euo pipefail

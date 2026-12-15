@@ -1,0 +1,175 @@
+bug fix:
+  - title: "restoring an archive whose members differ only in case silently lost one of them"
+    description: |
+      `extract_archive` unlinked an existing target before writing each file
+      and counted every member it wrote. On the case- and
+      normalization-folding volumes the archive usually lives on, an archive
+      written on a case-sensitive system holding both `Notes.txt` and
+      `notes.txt` restored to one file: the second write replaced the first,
+      the count still matched the recorded member count, and `restore` cleared
+      `offloaded_at` over the loss.
+
+      The `(device, inode)` of every file written is now recorded. Before a
+      member unlinks a local target, it checks whether that inode is one it
+      wrote earlier in this extraction and, if it is, reports both member
+      names and stops, with a hint to extract it on a case-sensitive
+      filesystem.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "extraction on python 3.11.0 to 3.11.3 forced every directory it touched to 0o755"
+    description: |
+      The pre-`filter="data"` fallback set `safe.mode = 0o755` for every
+      directory member, but those tarfile versions chmod a directory whether
+      or not they created it. Extracting into a folder that already had a
+      `0o700` directory left it world-readable.
+
+      The fallback now creates a missing directory itself and hands tarfile
+      the mode the directory already has, so an existing one keeps its bits
+      and a new one gets the plain default.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a full disk left a cut-off file behind and told the user to chmod"
+    description: |
+      The `OSError` path in `extract_archive` reported a full disk with the
+      same `chmod -R u+w` hint as a permission problem, and left the prefix
+      tarfile had written sitting in the folder as if it were the member. A
+      retry then found a file already there.
+
+      `ENOSPC` now unlinks the partial file, exactly as the truncated-stream
+      path already did, and says to free space and retry, noting that the
+      remote copy is untouched.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+        - tests/test_tarball.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a version restore died on a live folder it was going to skip"
+    description: |
+      `restore P --version 2` refuses a folder with no recorded archive, so
+      that `--no-compress --version 3` cannot quietly do a plain mirror copy
+      instead. The refusal ran before the decision to skip a live folder, so
+      a category restore in which one folder was parked and another was live
+      died on the live one -- which that run would never have fetched.
+
+      The skip is decided first and the refusal only applies to a folder the
+      run is actually going to fetch.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/download.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a legacy archive cut at a block boundary restored short and cleared the offloaded flag"
+    description: |
+      An object with no recorded sha256 is extracted unverified, and a gzip
+      stream cut at a 16 KiB block boundary is still a valid stream that ends
+      early: `extract_archive` returned fewer members than the version records
+      and `pull_archive` only warned. `restore` then cleared `offloaded_at`,
+      so the folder read as complete while members of the archive were never
+      written.
+
+      Extracting fewer members than recorded is now fatal, with the tombstone
+      left untouched and a hint that the remote object is incomplete. Extracting
+      more than recorded still warns, as before.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/sync.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "an empty directory made during an offload was deleted without ever being uploaded"
+    description: |
+      The pre-transfer snapshot recorded files only, and the delete step
+      `rmdir`'d every empty directory it found bottom-up. A directory made
+      while the archive was being packed therefore went with the rest, though
+      it had never travelled anywhere: the archive was built before it
+      existed.
+
+      The snapshot now records the directories it saw too, and a directory is
+      removed only if it was there when the snapshot was taken. Directories
+      that were captured behave exactly as before -- removed once `rmdir`
+      proves them empty.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/sync.py
+        - tests/test_pull_restore.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
+  - title: "a legacy archive with a refused member restored as incomplete"
+    description: |
+      `extract_archive` returned only the members it wrote, while `pull_archive`
+      compared that with the archive's recorded member count. An archive from
+      before case-folded reserved names can hold `.GWArchive-notes` beside a
+      real file, and its count includes both: restore called the complete
+      object incomplete, died after extracting half of it, and left the folder
+      offloaded over a loss that had not happened.
+
+      The returned count now includes members deliberately refused, so a
+      complete archive accounts for every member and a genuinely short one
+      still fails.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/sync.py
+        - src/gwarchive/tarball.py
+        - tests/test_pull_restore.py
+        - tests/test_tarball.py
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
