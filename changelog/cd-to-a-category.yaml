@@ -1,16 +1,21 @@
 enhancement:
-  - title: "`cd` and `gcd` go to a category directory"
+  - title: "`cd` and `gcd` go to a category directory or a subfolder"
     description: |
       `gcd p` (or `gcd P`, `gcd project`) now changes to the archive's
       `Project` directory, and likewise for every category, by letter or by
-      name. A prefix such as `gcd p12` still goes to that folder. A category
-      whose directory is missing prints nothing on stdout and exits 1, as a
-      missing prefix does.
+      name. A prefix such as `gcd p12` still goes to that folder.
+
+      `gcd p1.1` (or `P0001.01`) goes to that folder's subfolder, and
+      `gcd p99.82` to subfolder 82 of P0099, wherever the parent now lives.
+
+      A missing category, folder or subfolder prints nothing on stdout and
+      exits 1; a malformed subfolder prefix such as `p1.x` exits 2.
     files:
       added: []
       deleted: []
       modified:
         - src/gwarchive/commands/shell.py
+        - src/gwarchive/paths.py
         - README.md
       moved: []
     related-issue:

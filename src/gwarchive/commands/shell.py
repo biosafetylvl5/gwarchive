@@ -32,6 +32,7 @@ from gwarchive.output import (
 from gwarchive.paths import (
     parts_below,
     resolve_prefix,
+    resolve_subfolder,
 )
 
 # The sprite ``clears`` greets with when neither the positional argument nor
@@ -95,8 +96,8 @@ def cd(
     prefix: Annotated[
         str | None,
         typer.Argument(
-            help="Folder prefix (e.g., 'P1', 'P01', 'P001', or 'P0001'), or a category ('P', 'Project')."
-            " Omit for the root."
+            help="Folder prefix (e.g., 'P1', 'P01', 'P001', or 'P0001'), a subfolder ('P1.1', 'P0001.01'),"
+            " or a category ('P', 'Project'). Omit for the root."
         ),
     ] = None,
     *,
@@ -108,7 +109,7 @@ def cd(
 
         eval "$(gwarchive shell-init)"
 
-    Then:  gcd P1    (or gcd P for the Project directory)
+    Then:  gcd P1    (gcd P1.1 for its first subfolder, gcd P for the Project directory)
 
     This command prints nothing to STDOUT and exits non-zero on failure (2 for
     a malformed prefix, 1 for a miss), so a failed lookup can never be
@@ -138,7 +139,7 @@ def cd(
     # err_console. Its messages name what was looked for after normalisation
     # ("No folder found with prefix P0001"), which is the part a short form
     # like `p1` hides.
-    folder = resolve_prefix(prefix, base_path)
+    folder = resolve_subfolder(prefix, base_path) if "." in prefix else resolve_prefix(prefix, base_path)
     if not folder:
         sys.exit(1)
 
