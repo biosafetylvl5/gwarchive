@@ -45,6 +45,21 @@ def test_cd_names_the_prefix_it_normalised_to(archive: Path) -> None:
     assert "P0001" in result.stderr
 
 
+@pytest.mark.parametrize("category", ["p", "P", "project", "Project"])
+def test_cd_to_a_category_prints_its_directory(archive: Path, category: str) -> None:
+    result = run("cd", category, "--path", archive)
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.strip() == str((archive / "Project").absolute())
+
+
+def test_cd_to_a_missing_category_keeps_stdout_clean(archive: Path) -> None:
+    (archive / "Project").rmdir()
+    result = run("cd", "p", "--path", archive)
+    assert result.exit_code == 1
+    assert result.stdout.strip() == ""
+    assert "No Project directory" in result.stderr
+
+
 def test_list_function_is_not_named_list() -> None:
     """The command function used to shadow the builtin."""
     # The name is the whole contract. The previous first line read as "is not

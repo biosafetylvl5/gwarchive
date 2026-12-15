@@ -16,6 +16,8 @@ import typer
 
 from gwarchive import external
 from gwarchive.naming import (
+    CATEGORIES,
+    category_letter_for,
     location_label,
 )
 from gwarchive.options import (
@@ -25,6 +27,7 @@ from gwarchive.options import (
 from gwarchive.output import (
     console,
     detail,
+    error,
 )
 from gwarchive.paths import (
     parts_below,
@@ -91,7 +94,10 @@ def clears(
 def cd(
     prefix: Annotated[
         str | None,
-        typer.Argument(help="Folder prefix (e.g., 'P1', 'P01', 'P001', or 'P0001'). Omit for the root."),
+        typer.Argument(
+            help="Folder prefix (e.g., 'P1', 'P01', 'P001', or 'P0001'), or a category ('P', 'Project')."
+            " Omit for the root."
+        ),
     ] = None,
     *,
     base_path: BasePath,
@@ -102,7 +108,7 @@ def cd(
 
         eval "$(gwarchive shell-init)"
 
-    Then:  gcd P1
+    Then:  gcd P1    (or gcd P for the Project directory)
 
     This command prints nothing to STDOUT and exits non-zero on failure (2 for
     a malformed prefix, 1 for a miss), so a failed lookup can never be
@@ -118,6 +124,14 @@ def cd(
         # Absolute, like the prefix branch below: `cd $(...)` from another
         # directory has to land in the same place either way.
         print(base_path.absolute())
+        return
+
+    if letter := category_letter_for(prefix):
+        category = base_path / CATEGORIES[letter]
+        if not category.is_dir():
+            error(f"No {CATEGORIES[letter]} directory at {base_path}")
+            sys.exit(1)
+        print(category.absolute())
         return
 
     # Not quiet: resolve_prefix reports through `error`, which writes to

@@ -1,0 +1,21 @@
+enhancement:
+  - title: "`cd` and `gcd` go to a category directory"
+    description: |
+      `gcd p` (or `gcd P`, `gcd project`) now changes to the archive's
+      `Project` directory, and likewise for every category, by letter or by
+      name. A prefix such as `gcd p12` still goes to that folder. A category
+      whose directory is missing prints nothing on stdout and exits 1, as a
+      missing prefix does.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/shell.py
+        - README.md
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null

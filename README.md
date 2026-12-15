@@ -64,6 +64,7 @@ Every mutating command takes `--dry-run`, whose output matches the real run's
 ```bash
 eval "$(gwarchive shell-init)"
 gcd P1        # cd to the folder with that prefix, wherever it now lives
+gcd P         # cd to a category directory (also: gcd project)
 gwarchive here   # the folder you're in, short: P28:GWArchive
 ```
 
