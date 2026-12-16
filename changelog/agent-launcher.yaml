@@ -21,6 +21,7 @@ enhancement:
       added:
         - src/gwarchive/agentconf.py
         - src/gwarchive/commands/agent.py
+bug fix:
   - title: "`push` no longer lets a repository choose what runs"
     description: |
       A repository's own `.git/config` could name commands that git executes
@@ -29,9 +30,22 @@ enhancement:
       drivers the repository defines are now disarmed, a repository-local
       `core.sshCommand` no longer counts as your own ssh, and credential
       helpers and the `ext::` transport are refused outright.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/external.py
+        - src/gwarchive/gitrepo.py
+      moved: []
   - title: "A tampered tombstone can no longer write outside the archive"
     description: |
       `.gwarchive-offload.json` records the name of the archived object, and
       that name was used to build paths without being checked. An absolute or
       traversing name made `pull` write, and `push --keep` delete, outside the
       archive. A recorded name must now be a plain filename.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/tarball.py
+      moved: []
