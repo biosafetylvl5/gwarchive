@@ -16,6 +16,8 @@ import typer
 
 from gwarchive import external
 from gwarchive.naming import (
+    CATEGORIES,
+    category_letter_for,
     location_label,
 )
 from gwarchive.options import (
@@ -25,10 +27,12 @@ from gwarchive.options import (
 from gwarchive.output import (
     console,
     detail,
+    error,
 )
 from gwarchive.paths import (
     parts_below,
     resolve_prefix,
+    resolve_subfolder,
 )
 
 # The sprite ``clears`` greets with when neither the positional argument nor
@@ -91,7 +95,10 @@ def clears(
 def cd(
     prefix: Annotated[
         str | None,
-        typer.Argument(help="Folder prefix (e.g., 'P1', 'P01', 'P001', or 'P0001'). Omit for the root."),
+        typer.Argument(
+            help="Folder prefix (e.g., 'P1', 'P01', 'P001', or 'P0001'), a subfolder ('P1.1', 'P0001.01'),"
+            " or a category ('P', 'Project'). Omit for the root."
+        ),
     ] = None,
     *,
     base_path: BasePath,
@@ -102,7 +109,7 @@ def cd(
 
         eval "$(gwarchive shell-init)"
 
-    Then:  gcd P1
+    Then:  gcd P1    (gcd P1.1 for its first subfolder, gcd P for the Project directory)
 
     This command prints nothing to STDOUT and exits non-zero on failure (2 for
     a malformed prefix, 1 for a miss), so a failed lookup can never be
@@ -120,11 +127,19 @@ def cd(
         print(base_path.absolute())
         return
 
+    if letter := category_letter_for(prefix):
+        category = base_path / CATEGORIES[letter]
+        if not category.is_dir():
+            error(f"No {CATEGORIES[letter]} directory at {base_path}")
+            sys.exit(1)
+        print(category.absolute())
+        return
+
     # Not quiet: resolve_prefix reports through `error`, which writes to
     # err_console. Its messages name what was looked for after normalisation
     # ("No folder found with prefix P0001"), which is the part a short form
     # like `p1` hides.
-    folder = resolve_prefix(prefix, base_path)
+    folder = resolve_subfolder(prefix, base_path) if "." in prefix else resolve_prefix(prefix, base_path)
     if not folder:
         sys.exit(1)
 

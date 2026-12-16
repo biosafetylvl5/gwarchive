@@ -139,6 +139,35 @@ def resolve_prefix(prefix: str, base_path: Path, quiet: bool = False) -> Path | 
     return matches[0]
 
 
+def resolve_subfolder(prefix: str, base_path: Path) -> Path | None:
+    """Resolve ``P1.1`` / ``p0001.01`` to exactly one subfolder, or None.
+
+    The parent goes through ``resolve_prefix``, so a moved or oldified parent
+    is found the same way, and its errors are reported the same way.
+    """
+    parent_text, _, sub_text = prefix.partition(".")
+    if not (sub_text.isdigit() and len(sub_text) <= 2 and 1 <= int(sub_text) <= MAX_SUBNUMBER):
+        raise die(f"Not a valid subfolder prefix: {prefix}  (expected e.g. P1.1 or P0001.01)", code=2)
+    parent = resolve_prefix(parent_text, base_path)
+    if parent is None:
+        return None
+    wanted = f"{normalize_prefix(parent_text)}.{int(sub_text):02d}"
+    matches = sorted(
+        item
+        for item in parent.iterdir()
+        if item.is_dir() and (m := SUBFOLDER_RE.match(item.name)) and f"{m[1]}.{m[2]}" == wanted
+    )
+    if not matches:
+        error(f"No subfolder {wanted} in {parent.name}")
+        hint(f"ls {shlex.quote(str(parent))}")
+        return None
+    if len(matches) > 1:
+        error(f"Subfolder prefix {wanted} is ambiguous -- {len(matches)} subfolders share it")
+        hint(f"{program()} verify")
+        return None
+    return matches[0]
+
+
 def allocate_number(category: str, base_path: Path) -> int:
     """Return the next unissued number for a category.
 

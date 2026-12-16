@@ -1,0 +1,32 @@
+enhancement:
+  - title: "`cd` goes to a category or a subfolder, and `mv` takes subfolder prefixes"
+    description: |
+      `gcd p` (or `gcd P`, `gcd project`) now changes to the archive's
+      `Project` directory, and likewise for every category, by letter or by
+      name. A prefix such as `gcd p12` still goes to that folder.
+
+      `gcd p1.1` (or `P0001.01`) goes to that folder's subfolder, and
+      `gcd p99.82` to subfolder 82 of P0099, wherever the parent now lives.
+
+      `mv`, `cp` and `rename` take a subfolder prefix as
+      their source too (`mv P1.1 P2`, `rename P1.1 Minutes`), and `mv`/`cp`
+      take one as a destination (`mv scan.pdf P1.1`).
+
+      A missing category, folder or subfolder prints nothing on stdout and
+      exits 1; a malformed subfolder prefix such as `p1.x` exits 2.
+    files:
+      added: []
+      deleted: []
+      modified:
+        - src/gwarchive/commands/shell.py
+        - src/gwarchive/paths.py
+        - src/gwarchive/destination.py
+        - src/gwarchive/commands/move.py
+        - README.md
+      moved: []
+    related-issue:
+      number: null
+      repo_url: ""
+    date:
+      start: null
+      finish: null
