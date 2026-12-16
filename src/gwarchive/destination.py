@@ -38,6 +38,7 @@ from gwarchive.paths import (
     find_folders_by_prefix,
     parts_below,
     resolve_prefix,
+    resolve_subfolder,
     same_entry,
 )
 
@@ -104,6 +105,16 @@ def _category_letter_for_dir(literal: Path, base_path: Path) -> str | None:
     return None
 
 
+def _names_subfolder(text: str) -> bool:
+    """True for ``P1.1``-shaped text: a valid prefix, a dot, then anything.
+
+    Anything after the dot, so ``P1.x`` reaches resolve_subfolder and is
+    refused as malformed, while ``notes.txt`` stays an ordinary name.
+    """
+    parent, dot, _ = text.partition(".")
+    return bool(dot) and normalize_prefix(parent) is not None
+
+
 def check_name(text: str, *, path: bool = False) -> None:
     """Refuse typed text that cannot become a folder name, with exit 2.
 
@@ -127,10 +138,11 @@ def resolve_destination(
 ) -> Path:
     """Work out the full target path for a move or a copy.
 
-    ``destination`` accepts four forms, in this order of precedence:
+    ``destination`` accepts five forms, in this order of precedence:
 
     * a category name or letter (``Archive`` / ``A``) -- file under that category
     * a prefix (``P0001``)                            -- file inside that folder
+    * a subfolder prefix (``P1.1``)                   -- file inside that subfolder
     * a path containing a separator                   -- a literal filesystem path
     * anything else                                   -- a new descriptor, in place
     """
@@ -148,6 +160,12 @@ def resolve_destination(
             target = dest_folder / f"{dest_prefix}.{number:02d}{desc}"
         else:
             target = dest_folder / source_path.name
+    elif _names_subfolder(destination):
+        dest_folder = resolve_subfolder(destination, base_path)
+        if dest_folder is None:
+            raise typer.Exit(1)
+        # The same as typing the subfolder's path: no sub-subfolder numbering.
+        target = dest_folder / source_path.name
     elif os.sep in destination or destination.startswith("~"):
         check_name(destination, path=True)
         literal = _literal_destination(destination, base_path)
@@ -345,6 +363,12 @@ def locate_source(source: str, base_path: Path) -> Path:
     source_path = Path(source).expanduser()
     if source_path.exists():
         return Path(os.path.abspath(source_path))
+    if _names_subfolder(source):
+        # Not quiet: its "No subfolder P0001.02 in P0001 Alpha" says more than
+        # "Source not found".
+        if (sub := resolve_subfolder(source, base_path)) is None:
+            raise typer.Exit(1)
+        return sub
     found = resolve_prefix(source, base_path, quiet=True)
     if found:
         return found

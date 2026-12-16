@@ -1,6 +1,6 @@
 """Commands that relocate a folder: mv, rename, cp, oldify.
 
-All four share resolve_destination(), which is why they agree about the four
+All four share resolve_destination(), which is why they agree about the five
 destination forms and about what --force means. cp allocates a FRESH prefix:
 a copy is a new thing. The other three carry the prefix along."""
 
@@ -49,6 +49,7 @@ from gwarchive.paths import (
     display,
     ensure_directory,
     resolve_prefix,
+    resolve_subfolder,
     same_entry,
 )
 from gwarchive.tombstone import is_offloaded
@@ -116,7 +117,7 @@ def _relocate(
 def mv(
     source: SourceArg,
     destination: Annotated[
-        str, typer.Argument(metavar="DESTINATION", help="See the four accepted forms below")
+        str, typer.Argument(metavar="DESTINATION", help="See the five accepted forms below")
     ],
     rename: Annotated[str | None, typer.Option("--rename", help="New descriptor for the moved item")] = None,
     force: Force = False,
@@ -126,11 +127,12 @@ def mv(
 ) -> None:
     """Move files/folders while maintaining the GWArchive structure.
 
-    DESTINATION accepts four forms:
+    DESTINATION accepts five forms:
 
     \b
       Archive  or  A    file the folder under that category
       P0001             move a file (or unprefixed folder) inside P0001
+      P1.1              move it inside subfolder P0001.01
       ./some/path       move to a literal filesystem path
       Some New Name     rename in place (see also: the 'rename' command)
 
@@ -158,7 +160,7 @@ def mv(
 
 @app.command()
 def rename(
-    prefix: Annotated[str, typer.Argument(help="Folder prefix (e.g., 'P0001')")],
+    prefix: Annotated[str, typer.Argument(help="Folder prefix (e.g., 'P0001', or 'P1.1' for a subfolder)")],
     name: Annotated[str, typer.Argument(help="New descriptor, without the prefix")],
     dry_run: DryRun = False,
     *,
@@ -167,7 +169,7 @@ def rename(
     """Give a folder a new name, keeping its permanent prefix."""
     check_name(name)
 
-    folder = resolve_prefix(prefix, base_path)
+    folder = resolve_subfolder(prefix, base_path) if "." in prefix else resolve_prefix(prefix, base_path)
     if not folder:
         raise typer.Exit(1)
 
@@ -202,7 +204,7 @@ def cp(
 ) -> None:
     """Copy files/folders while maintaining the GWArchive structure.
 
-    DESTINATION takes the same four forms as 'mv'. One difference: copying into
+    DESTINATION takes the same five forms as 'mv'. One difference: copying into
     a category root allocates a *fresh* prefix, because the copy is a new thing
     and two folders cannot share a permanent identifier.
     """

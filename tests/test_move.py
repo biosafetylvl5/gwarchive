@@ -822,3 +822,56 @@ def test_the_bury_hint_is_omitted_when_the_source_is_already_in_a_category(
     assert result.exit_code == 2
     assert "would sit inside a folder" in result.stderr
     assert "try:" not in result.stderr
+
+
+@pytest.fixture
+def notes(archive: Path) -> Path:
+    """P0001 Alpha with subfolder P0001.01 Notes, and an empty P0002 Beta."""
+    run("create", "P", "Alpha", "--path", archive)
+    run("create", "P", "Beta", "--path", archive)
+    run("mksub", "P1", "Notes", "--path", archive)
+    return archive / "Project" / "P0001 Alpha" / "P0001.01 Notes"
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (("mv", "p1.1", "P2"), "P0002 Beta/P0002.01 Notes"),
+        (("rename", "P0001.01", "Minutes"), "P0001 Alpha/P0001.01 Minutes"),
+        (("cp", "P1.01", "Copy"), "P0001 Alpha/P0001.02 Copy"),
+    ],
+)
+def test_a_subfolder_prefix_names_the_source(
+    archive: Path, notes: Path, args: tuple[str, ...], expected: str
+) -> None:
+    result = run(*args, "--path", archive)
+    assert result.exit_code == 0, result.stderr
+    assert (archive / "Project" / expected).is_dir()
+    assert run("verify", "--path", archive).exit_code == 0
+
+
+def test_a_subfolder_prefix_names_the_destination(archive: Path, notes: Path, tmp_path: Path) -> None:
+    (tmp_path / "scan.pdf").write_text("scan")
+    result = run("mv", tmp_path / "scan.pdf", "p1.1", "--path", archive)
+    assert result.exit_code == 0, result.stderr
+    assert (notes / "scan.pdf").is_file()
+
+
+@pytest.mark.parametrize(
+    ("args", "code", "message"),
+    [
+        (("mv", "P1.2", "P2"), 1, "No subfolder P0001.02 in P0001 Alpha"),
+        (("mv", "P2", "P1.2"), 1, "No subfolder P0001.02 in P0001 Alpha"),
+        (("mv", "P1.x", "P2"), 2, "Not a valid subfolder prefix"),
+        (("mv", "notes.txt", "P2"), 1, "Source not found: notes.txt"),
+        (("mv", "P2", "P1.1"), 2, "inside a folder, not a category"),
+    ],
+)
+def test_a_subfolder_prefix_that_names_nothing_moves_nothing(
+    archive: Path, notes: Path, args: tuple[str, ...], code: int, message: str
+) -> None:
+    result = run(*args, "--path", archive)
+    assert result.exit_code == code
+    assert message in result.stderr
+    assert notes.is_dir()
+    assert (archive / "Project" / "P0002 Beta").is_dir()

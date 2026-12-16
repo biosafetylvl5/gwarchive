@@ -52,6 +52,7 @@ gwarchive mksub P1 "Figures"          # -> Project/P0001 Thesis draft/P0001.01 F
 gwarchive list P                      # a table, or --json
 gwarchive find thesis                 # exits 1 on no match, so it composes like grep
 gwarchive mv P1 Archive               # the prefix comes along
+gwarchive mv P1.1 P2                  # a subfolder prefix works as source or destination
 gwarchive oldify P1                   # retire into Old/ with today's date
 gwarchive verify                      # audit the whole tree
 ```
